@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openContext } from '../src/core/store.ts';
-import { shiftDate } from '../src/core/store.ts';
+import { asAccount, openContext, shiftDate } from '../src/core/store.ts';
 import { capture, find, review, update, view, InputError } from '../src/core/ops.ts';
 
 // A context with a clock the test controls.
@@ -10,7 +9,7 @@ function setup(start = '2026-12-13T15:00:00Z') {
   const ctx = openContext({
     path: ':memory:',
     timezone: 'UTC',
-    actor: 'David',
+    account: 'David',
     client: 'test',
     now: () => clock.now,
   });
@@ -169,24 +168,77 @@ test('review groups what is overdue, coming up, waited on and unfiled', () => {
   assert.equal(find(ctx, { topic: 'A' }).hidden.deferred, 1);
 });
 
-test('private items are invisible to other people in the space', () => {
+test('everything is private until a topic is shared', () => {
   const { ctx } = setup();
   capture(ctx, {
     text: 'x',
     items: [
-      { kind: 'task', body: 'Buy Sam a gift', private: true, topics: ['Gifts'] },
-      { kind: 'note', body: 'Sam likes ceramics', people: ['Sam'], topics: ['Gifts'] },
+      { kind: 'task', body: 'Fix the gate', topics: [{ name: 'House', kind: 'area' }] },
+      { kind: 'task', body: 'Buy Sam a gift', topics: ['House'], private: true },
+      { kind: 'note', body: 'Thinking about a new job', topics: ['Career'] },
+      { kind: 'note', body: 'Loose thought' },
     ],
   });
-  const sam = view(ctx).people.find((p: any) => p.name === 'Sam');
-  const asSam = { ...ctx, actor: sam.id };
+  const sam = asAccount(ctx, 'Sam');
+  assert.equal(find(sam, {}).items.length, 0);
+  assert.equal(view(sam).topics.length, 0);
 
-  assert.equal(find(ctx, {}).items.length, 2);
-  assert.deepEqual(find(asSam, {}).items.map((i: any) => i.body), ['Sam likes ceramics']);
-  const page = view(asSam, { ref: 'Gifts' });
-  assert.equal(page.tasks, undefined);
-  assert.equal(page.history.filter((h: any) => /Buy Sam/.test(h.summary)).length, 0);
-  assert.equal(view(asSam).topics[0].active_items, 1);
+  const house = view(ctx).topics.find((t: any) => t.name === 'House');
+  assert.deepEqual(update(ctx, { id: house.id, share_with: ['Sam'] }).topic.shared_with, ['Sam']);
+
+  // Sam now sees what is about House, except the private item, and nothing else.
+  const seen = find(sam, {}).items;
+  assert.deepEqual(seen.map((i: any) => i.body), ['Fix the gate']);
+  assert.equal(seen[0].added_by, 'David');
+  assert.equal(seen[0].shared, true);
+  assert.deepEqual(view(sam).topics.map((t: any) => [t.name, t.owned_by]), [['House', 'David']]);
+  assert.equal(view(sam, { ref: 'House' }).history.some((h: any) => /gift/.test(h.summary)), false);
+  assert.throws(() => view(sam, { ref: 'Career' }), /Nothing named/);
+
+  // David's own view marks what is shared and what is not.
+  const mine = Object.fromEntries(find(ctx, {}).items.map((i: any) => [i.body, i]));
+  assert.equal(mine['Fix the gate'].shared, true);
+  assert.equal(mine['Buy Sam a gift'].private, true);
+  assert.equal(mine['Thinking about a new job'].shared, undefined);
+});
+
+test('people sharing a topic both write to it, and ownership crosses records', () => {
+  const { ctx } = setup();
+  const sam = asAccount(ctx, 'Sam');
+  capture(ctx, { text: 'x', items: [{ kind: 'task', body: 'Book the plumber', topics: ['House'], owner: 'Sam' }] });
+  update(ctx, { id: view(ctx).topics[0].id, share_with: ['Sam'] });
+
+  // Naming the shared topic attaches to it instead of creating her own.
+  const added = capture(sam, { text: 'y', items: [{ kind: 'task', body: 'Order salt', topics: ['house'], owner: 'David' }] });
+  assert.equal(added.created_topics, undefined);
+  assert.equal(view(sam).topics.length, 1);
+
+  // Each finds what the other assigned them, though each keeps their own contact rows.
+  assert.deepEqual(find(sam, { owner: 'me' }).items.map((i: any) => i.body), ['Book the plumber']);
+  assert.deepEqual(find(ctx, { owner: 'me' }).items.map((i: any) => [i.body, i.added_by]), [['Order salt', 'Sam']]);
+
+  // Either can complete a shared task; only the one who added it can hide it.
+  const salt = find(ctx, { text: 'salt' }).items[0];
+  assert.throws(() => update(ctx, { id: salt.id, private: true }), /Only the person who added/);
+  assert.equal(update(ctx, { id: salt.id, state: 'done' }).item.state, 'done');
+  assert.equal(find(sam, { text: 'salt', state: 'done' }).items.length, 1);
+});
+
+test('sharing covers nested topics, and only the owner can change it', () => {
+  const { ctx } = setup();
+  const sam = asAccount(ctx, 'Sam');
+  capture(ctx, { text: 'x', items: [{ kind: 'task', body: 'Pick tile', topics: ['Kitchen reno'] }, { kind: 'note', body: 'h', topics: ['Household'] }] });
+  const topics = Object.fromEntries(view(ctx).topics.map((t: any) => [t.name, t]));
+  update(ctx, { id: topics['Kitchen reno'].id, part_of: 'Household' });
+  update(ctx, { id: topics['Household'].id, share_with: ['Sam'] });
+
+  assert.deepEqual(find(sam, { topic: 'Kitchen reno' }).items.map((i: any) => i.body), ['Pick tile']);
+  assert.match(view(sam, { ref: 'Kitchen reno' }).topic.shared, /part of/);
+  assert.throws(() => update(sam, { id: topics['Household'].id, share_with: ['Jordan'] }), /Only the person who owns/);
+
+  update(ctx, { id: topics['Household'].id, unshare_with: ['Sam'] });
+  assert.equal(find(sam, {}).items.length, 0);
+  assert.equal(view(ctx, { ref: 'Household' }).topic.shared_with, undefined);
 });
 
 test('update edits, relinks and records history; topics can be renamed but not collide', () => {

@@ -20,7 +20,7 @@ if (!dir || !dbPath) {
 const skip = new Set((rest[rest.indexOf('--skip') + 1] ?? '').split(',').filter(Boolean));
 
 const clock = { now: new Date() };
-const ctx = openContext({ path: dbPath, actor: 'Owner', client: 'import-pm', now: () => clock.now });
+const ctx = openContext({ path: dbPath, account: 'Owner', client: 'import-pm', now: () => clock.now });
 
 const CHECKBOX = /^\s*- \[([ xX])\] (.+)$/;
 const COMPLETED = /\*\(completed: (\d{4}-\d{2}-\d{2})\)\*/;

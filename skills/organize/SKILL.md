@@ -54,9 +54,15 @@ A task untouched for 30 days with no date ahead goes dormant and drops out of ev
 
 `review` returns a small number of dormant tasks under `dormant.ask`. Raise only those, briefly, at a natural moment: keep, reschedule or drop. Never walk the person through the whole backlog, and never ask about more than `review` gave you.
 
-## Shared spaces
+## Sharing
 
-Others may share the space, each with their own agent. Mark an item `private` when it is clearly personal (a gift for someone in the household, a health matter, anything the person would not say in front of the others). Do not drop or reassign someone else's item unless your person asks you to.
+Everything is private to your person unless it is about a topic they have shared. Sharing is a topic at a time: "share the house stuff with Sam" means `update` the House topic with `share_with`. Topics nested under a shared topic are shared too. Share only when your person asks.
+
+Results tell you who can see each item: `shared`, `private`, or neither (only your person). Use that:
+
+- Before attaching something to a shared topic, consider whether your person would say it in front of the people it is shared with. If not (a gift for one of them, a health matter, a private worry), ask, or mark it `private`.
+- An item marked `added_by` belongs to someone else. You may complete it when your person did the thing. Do not drop, rewrite or reassign it unless your person asks.
+- Use `me` for your person when setting or searching `owner`.
 
 ## When the person wants to see it
 

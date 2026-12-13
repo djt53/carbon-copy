@@ -27,7 +27,7 @@ const itemProperties = {
       'Names of the projects, areas or subjects this is about. A name that does not exist yet is created, so reuse existing names exactly (see view).',
   },
   people: { ...names, description: 'Names of people this is about.' },
-  owner: { type: 'string', description: 'Name of the person responsible.' },
+  owner: { type: 'string', description: 'Name of the person responsible. "me" is the person you act for.' },
   waiting_on: { type: 'string', description: 'Name of the person whose move it is.' },
   due: { ...date, description: 'When it must be done by.' },
   not_before: { ...date, description: 'Hide until this date, then resurface.' },
@@ -37,7 +37,7 @@ const itemProperties = {
     type: 'boolean',
     description: 'The person said this matters. Set or clear only when the person says so, never on your own judgment.',
   },
-  private: { type: 'boolean', description: 'Visible only to the person you act for, not to others who share the space.' },
+  private: { type: 'boolean', description: 'Keep this to the person you act for even when its topic is shared with others.' },
   fields: { type: 'object', description: 'Free-form structured attributes, e.g. {"policy_number": "...", "premium": 1200}.' },
   ref: { type: 'string', description: 'Link or path to where the full document lives.' },
 };
@@ -106,7 +106,7 @@ export const TOOLS = [
   {
     name: 'view',
     description:
-      'With no ref: every topic, person and tag in the space, with activity counts. Call this first in a conversation so you reuse existing names. With a topic or person name: everything that refers to it, its open items by kind, what closed recently and its history.',
+      'With no ref: every topic, person and tag the person can see, with activity counts and who each topic is shared with. Call this first in a conversation so you reuse existing names. With a topic or person name: everything that refers to it, its open items by kind, what closed recently and its history.',
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -117,7 +117,7 @@ export const TOOLS = [
   {
     name: 'update',
     description:
-      'Change one record by id. For an item: edit it, complete it (state done), drop it (state dropped, with a resolution saying why), move its dates, or relink it. Calling with only an id affirms that a task still matters, which keeps it from going dormant. For a topic (tp_) or person (pe_): rename or describe it. Nothing is ever deleted.',
+      'Change one record by id. For an item: edit it, complete it (state done), drop it (state dropped, with a resolution saying why), move its dates, or relink it. Calling with only an id affirms that a task still matters, which keeps it from going dormant. For a topic (tp_): rename, describe, nest or share it. For a person (pe_): rename or describe. Nothing is ever deleted.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -134,7 +134,9 @@ export const TOOLS = [
         add_people: names,
         remove_people: names,
         blocks: { ...names, description: 'Ids of items this one blocks. Replaces the current set.' },
-        part_of: { type: 'string', description: 'Item: id of the parent item. Topic: name of the parent topic.' },
+        part_of: { type: 'string', description: 'Item: id of the parent item. Topic: name of the parent topic; a nested topic is shared with whoever the parent is shared with.' },
+        share_with: { ...names, description: 'Topics only: people to share this topic with. They will see everything about it and about topics nested under it, except private items. Only when the person asks.' },
+        unshare_with: { ...names, description: 'Topics only: people to stop sharing this topic with.' },
         supersedes: { type: 'string', description: 'Id of the item this one replaces.' },
         name: { type: 'string', description: 'Topics and people only.' },
         summary: { type: 'string', description: 'Topics only: one line on what it is.' },

@@ -4,21 +4,19 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DDL, SCHEMA_VERSION } from './schema.ts';
 
-// Everything an operation needs to know about who is calling and where.
+// Everything an operation needs to know about who is calling.
 export type Ctx = {
   db: DatabaseSync;
-  space: string;
+  account: string; // id of the account the agent acts for
   timezone: string;
-  actor: string | null; // person id of the human the agent acts for
   client: string; // which agent made the call: "claude", "chatgpt", ...
   now: () => Date;
 };
 
 export type ContextOptions = {
   path: string;
-  space?: string;
+  account?: string;
   timezone?: string;
-  actor?: string;
   client?: string;
   now?: () => Date;
 };
@@ -42,43 +40,39 @@ export function openDb(path: string): DatabaseSync {
   return db;
 }
 
-// Opens the store and resolves the space and acting person, creating either
-// on first use so there is no setup step.
+// Finds an account by name, creating it (and the person row that stands for
+// the account holder in their own record) on first use. In the hosted
+// product accounts come from sign-in; this is the local stand-in.
+export function ensureAccount(db: DatabaseSync, name: string, stamp: string, timezone?: string): { id: string; timezone: string } {
+  const existing = db.prepare('SELECT id, timezone FROM account WHERE name = ? COLLATE NOCASE').get(name) as
+    | { id: string; timezone: string }
+    | undefined;
+  if (existing) return existing;
+  const account = { id: newId('ac'), timezone: timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone };
+  db.prepare('INSERT INTO account (id, name, timezone, created_at) VALUES (?, ?, ?, ?)').run(account.id, name, account.timezone, stamp);
+  db.prepare('INSERT INTO person (id, owner_id, name, account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+    newId('pe'),
+    account.id,
+    name,
+    account.id,
+    stamp,
+    stamp,
+  );
+  return account;
+}
+
+// Opens the store as one account, so there is no setup step.
 export function openContext(opts: ContextOptions): Ctx {
   const db = openDb(opts.path);
   const now = opts.now ?? (() => new Date());
-  const stamp = now().toISOString();
+  const account = ensureAccount(db, opts.account ?? 'Owner', now().toISOString(), opts.timezone);
+  return { db, account: account.id, timezone: account.timezone, client: opts.client ?? 'unknown', now };
+}
 
-  const spaceName = opts.space ?? 'Home';
-  let space = db.prepare('SELECT id, timezone FROM space WHERE name = ? COLLATE NOCASE').get(spaceName) as
-    | { id: string; timezone: string }
-    | undefined;
-  if (!space) {
-    space = { id: newId('sp'), timezone: opts.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone };
-    db.prepare('INSERT INTO space (id, name, timezone, created_at) VALUES (?, ?, ?, ?)').run(
-      space.id,
-      spaceName,
-      space.timezone,
-      stamp,
-    );
-  }
-
-  let actor: string | null = null;
-  if (opts.actor) {
-    const row = db
-      .prepare('SELECT id FROM person WHERE space_id = ? AND name = ? COLLATE NOCASE')
-      .get(space.id, opts.actor) as { id: string } | undefined;
-    actor = row?.id ?? newId('pe');
-    if (!row) {
-      db.prepare(
-        'INSERT INTO person (id, space_id, name, is_member, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)',
-      ).run(actor, space.id, opts.actor, stamp, stamp);
-    } else {
-      db.prepare('UPDATE person SET is_member = 1 WHERE id = ?').run(actor);
-    }
-  }
-
-  return { db, space: space.id, timezone: space.timezone, actor, client: opts.client ?? 'unknown', now };
+// The same store seen as a different account.
+export function asAccount(ctx: Ctx, name: string): Ctx {
+  const account = ensureAccount(ctx.db, name, ctx.now().toISOString(), ctx.timezone);
+  return { ...ctx, account: account.id, timezone: account.timezone };
 }
 
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
@@ -93,7 +87,7 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-// Today's date (YYYY-MM-DD) in the space's timezone.
+// Today's date (YYYY-MM-DD) in the account's timezone.
 export function today(ctx: Ctx): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: ctx.timezone,

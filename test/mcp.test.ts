@@ -22,7 +22,7 @@ test('lists five tools, each with a schema and annotations', () => {
 });
 
 test('a tool call returns JSON text; bad input comes back as a tool error', () => {
-  const ctx = openContext({ path: ':memory:', actor: 'David' });
+  const ctx = openContext({ path: ':memory:', account: 'David' });
   const ok = call(ctx, 1, 'capture', { text: 'Dentist on Friday', items: [{ kind: 'event', body: 'Dentist', at: '2026-12-18T10:00' }] });
   assert.equal(JSON.parse(ok.result.content[0].text).items[0].kind, 'event');
 
@@ -42,7 +42,7 @@ test('the stdio process speaks the protocol end to end and persists to disk', as
   const run = (lines: object[]) =>
     new Promise<any[]>((resolve, reject) => {
       const child = spawn(process.execPath, ['src/mcp/main.ts'], {
-        env: { ...process.env, AGENT_PM_DB: db, AGENT_PM_ACTOR: 'David' },
+        env: { ...process.env, AGENT_PM_DB: db, AGENT_PM_ACCOUNT: 'David' },
       });
       let out = '';
       child.stdout.on('data', (chunk) => (out += chunk));

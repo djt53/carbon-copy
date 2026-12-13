@@ -1,19 +1,20 @@
 # Data model
 
 The reasoning behind this model is in the project folder, not here:
-`~/topaz/projects/agent-pm/assets/primitives-proposal.md` and `decisions/003-primitives-v0.md`.
+`~/topaz/projects/agent-pm/assets/primitives-proposal.md`, `decisions/003-primitives-v0.md` and `decisions/008-private-by-default-share-by-topic.md`.
 This file describes what the code does.
 
 ## Records
 
 | Record | Id prefix | Mutable | Purpose |
 |---|---|---|---|
-| space | `sp_` | yes | The sharing boundary. Every other record belongs to one. Holds the timezone used to work out "today". |
-| person | `pe_` | yes | Anyone who matters. `is_member` marks people who share the space. |
-| entry | `en_` | **no** | What was said or observed, by whom, through which agent, from what source. |
+| account | `ac_` | yes | Someone who signs in. Every other record is owned by one account. Holds the timezone used to work out "today". |
+| person | `pe_` | yes | A contact in the owner's record. `account_id` is set when that person is also a user. |
+| entry | `en_` | **no** | What was said or observed, through which agent, from what source. Never shared. |
 | item | `it_` | yes | A task, event or note. |
 | topic | `tp_` | yes | A project, area or reference that items are about. |
 | relation | `re_` | ended, not deleted | A typed link between two records. |
+| share | `sh_` | ended, not deleted | Gives one account access to one topic. |
 | change | `ch_` | **no** | One row per write. The audit trail and the source of every history view. |
 
 ## Item
@@ -23,7 +24,7 @@ This file describes what the code does.
 - `state`: `active`, `done`, `dropped`. One lifecycle for every kind; `resolution` holds the outcome in words.
 - Time fields: `due` (do by), `not_before` (hide until), `at` (when an event happens), `repeat` (`every N day|week|month|year`), `affirmed_at` (last time anyone touched or confirmed it).
 - `flagged`: the person said it matters. Agents are told never to set it themselves; the server cannot enforce that.
-- `private_to`: a person id. Every read filters on it.
+- `private`: keeps the item to its owner even when its topic is shared.
 - `fields`: free-form JSON for structured attributes. `ref`: pointer to a document that lives elsewhere.
 - `entry_id`: the entry it came from.
 
@@ -39,6 +40,18 @@ This file describes what the code does.
 | `supersedes` | item → item | This replaces that. |
 
 Each relation has a `basis`: `asserted` (a person said so) or `inferred` (an agent worked it out), and an optional `reason`. Removing a relation sets `ended_at`.
+
+## Who can see what
+
+Everything is private to the account that owns it, with one exception: a topic can be shared.
+
+- An account sees an item if it owns it, or if the item is not private and is about a topic the account can see.
+- An account sees a topic if it owns it, if it has been shared with the account, or if it is nested (`part_of`) under a topic the account can see. Sharing "Household" therefore shares every topic under it.
+- An item about two topics is visible through either. An item about no topic is visible only to its owner.
+- Entries (the raw words) are never shared; only the items made from them are.
+- Anyone who can see an item can edit or complete it. Only its owner can make it private. Only a topic's owner can change who it is shared with.
+- Each account keeps its own contact rows. When a topic is shared, each side gets a contact for the other linked to their account, so "owner: Sam" in one record and "me" in hers mean the same person.
+- Results mark each item `shared`, `private` or neither, and `added_by` when someone else added it.
 
 ## Computed, never stored
 
@@ -57,7 +70,8 @@ Each relation has a `basis`: `asserted` (a person said so) or `inferred` (an age
 
 ## Known gaps
 
-- One space per record and no accounts: a person who is in two spaces is two person rows. The hosted version needs identities above spaces.
+- Sharing a topic creates the other account on the spot. The hosted version sends an invitation and waits for it to be accepted.
+- No roles: everyone a topic is shared with can edit everything in it.
 - No merge for duplicate topics or people.
 - No full-text or semantic search; `find` uses substring match.
 - Events are our own records, with no link to an external calendar.

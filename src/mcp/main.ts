@@ -1,8 +1,7 @@
 // Entry point for local use: `node src/mcp/main.ts`.
 //
 //   AGENT_PM_DB      where the store lives (default ~/.agent-pm/store.db)
-//   AGENT_PM_SPACE   name of the space (default "Home")
-//   AGENT_PM_ACTOR   name of the person the agent acts for
+//   AGENT_PM_ACCOUNT name of the person the agent acts for (default "Owner")
 //   AGENT_PM_CLIENT  which agent is calling, for attribution (default "local")
 
 import { homedir } from 'node:os';
@@ -13,8 +12,7 @@ import { handle } from './server.ts';
 
 const ctx = openContext({
   path: process.env.AGENT_PM_DB ?? join(homedir(), '.agent-pm', 'store.db'),
-  space: process.env.AGENT_PM_SPACE,
-  actor: process.env.AGENT_PM_ACTOR,
+  account: process.env.AGENT_PM_ACCOUNT,
   client: process.env.AGENT_PM_CLIENT ?? 'local',
 });
 

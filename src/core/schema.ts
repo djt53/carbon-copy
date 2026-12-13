@@ -1,8 +1,9 @@
-// The six primitives (space, person, entry, item, topic, relation) plus the
-// change log. Everything an agent shows a person is a query over these tables;
+// The primitives (account, person, entry, item, topic, relation, share) plus
+// the change log. Every record is owned by one account and private to it
+// unless it is about a topic that has been shared. Everything an agent shows a person is a query over these tables;
 // no list, inbox or log is stored. See docs/model.md.
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const ITEM_KINDS = ['task', 'event', 'note'] as const;
 export const ITEM_STATES = ['active', 'done', 'dropped'] as const;
@@ -13,41 +14,42 @@ export const RELATIONS = ['about', 'owner', 'waiting_on', 'blocks', 'part_of', '
 const list = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
 export const DDL = `
-CREATE TABLE space (
+-- Someone who signs in. Their record is everything they own.
+CREATE TABLE account (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
   timezone   TEXT NOT NULL DEFAULT 'UTC',
   created_at TEXT NOT NULL
 );
+CREATE UNIQUE INDEX account_name ON account(name COLLATE NOCASE);
 
 CREATE TABLE person (
   id         TEXT PRIMARY KEY,
-  space_id   TEXT NOT NULL REFERENCES space(id),
+  owner_id   TEXT NOT NULL REFERENCES account(id),
   name       TEXT NOT NULL,
   context    TEXT,
   contact    TEXT,
-  is_member  INTEGER NOT NULL DEFAULT 0,
+  account_id TEXT REFERENCES account(id), -- set when this person is also a user
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX person_name ON person(space_id, name COLLATE NOCASE);
+CREATE UNIQUE INDEX person_name ON person(owner_id, name COLLATE NOCASE);
 
 -- Immutable: rows are inserted and never updated.
 CREATE TABLE entry (
   id       TEXT PRIMARY KEY,
-  space_id TEXT NOT NULL REFERENCES space(id),
+  owner_id TEXT NOT NULL REFERENCES account(id),
   at       TEXT NOT NULL,
-  actor    TEXT REFERENCES person(id),
   client   TEXT NOT NULL,
   text     TEXT NOT NULL,
   source   TEXT,
   idem_key TEXT
 );
-CREATE UNIQUE INDEX entry_key ON entry(space_id, idem_key) WHERE idem_key IS NOT NULL;
+CREATE UNIQUE INDEX entry_key ON entry(owner_id, idem_key) WHERE idem_key IS NOT NULL;
 
 CREATE TABLE topic (
   id         TEXT PRIMARY KEY,
-  space_id   TEXT NOT NULL REFERENCES space(id),
+  owner_id   TEXT NOT NULL REFERENCES account(id),
   name       TEXT NOT NULL,
   kind       TEXT NOT NULL DEFAULT 'reference' CHECK (kind IN (${list(TOPIC_KINDS)})),
   summary    TEXT,
@@ -55,11 +57,11 @@ CREATE TABLE topic (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX topic_name ON topic(space_id, name COLLATE NOCASE);
+CREATE UNIQUE INDEX topic_name ON topic(owner_id, name COLLATE NOCASE);
 
 CREATE TABLE item (
   id          TEXT PRIMARY KEY,
-  space_id    TEXT NOT NULL REFERENCES space(id),
+  owner_id    TEXT NOT NULL REFERENCES account(id),
   kind        TEXT NOT NULL CHECK (kind IN (${list(ITEM_KINDS)})),
   body        TEXT NOT NULL,
   detail      TEXT,
@@ -73,21 +75,21 @@ CREATE TABLE item (
   at          TEXT,
   repeat      TEXT,
   flagged     INTEGER NOT NULL DEFAULT 0,
-  private_to  TEXT REFERENCES person(id),
+  private     INTEGER NOT NULL DEFAULT 0, -- owner only, even inside a shared topic
   entry_id    TEXT REFERENCES entry(id),
   affirmed_at TEXT NOT NULL,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
   closed_at   TEXT
 );
-CREATE INDEX item_state ON item(space_id, state, kind);
-CREATE INDEX item_due ON item(space_id, due);
+CREATE INDEX item_state ON item(owner_id, state, kind);
+CREATE INDEX item_due ON item(owner_id, due);
 
 -- from_id and to_id are ids of any record; the id prefix gives the type.
 -- A retracted relation keeps its row and gets ended_at, so history survives.
 CREATE TABLE relation (
   id         TEXT PRIMARY KEY,
-  space_id   TEXT NOT NULL REFERENCES space(id),
+  owner_id   TEXT NOT NULL REFERENCES account(id),
   from_id    TEXT NOT NULL,
   rel        TEXT NOT NULL CHECK (rel IN (${list(RELATIONS)})),
   to_id      TEXT NOT NULL,
@@ -99,13 +101,24 @@ CREATE TABLE relation (
 CREATE UNIQUE INDEX relation_live ON relation(from_id, rel, to_id) WHERE ended_at IS NULL;
 CREATE INDEX relation_to ON relation(to_id, rel);
 
+-- Sharing is a topic at a time. A share gives an account everything about the
+-- topic and about anything nested under it, except items marked private.
+CREATE TABLE share (
+  id         TEXT PRIMARY KEY,
+  topic_id   TEXT NOT NULL REFERENCES topic(id),
+  account_id TEXT NOT NULL REFERENCES account(id),
+  granted_by TEXT NOT NULL REFERENCES account(id),
+  created_at TEXT NOT NULL,
+  ended_at   TEXT
+);
+CREATE UNIQUE INDEX share_live ON share(topic_id, account_id) WHERE ended_at IS NULL;
+
 -- Written as a side effect of every write. Work logs and "last touched" are
 -- views over this table.
 CREATE TABLE change (
   id        TEXT PRIMARY KEY,
-  space_id  TEXT NOT NULL REFERENCES space(id),
   at        TEXT NOT NULL,
-  actor     TEXT REFERENCES person(id),
+  account_id TEXT NOT NULL REFERENCES account(id),
   client    TEXT NOT NULL,
   target_id TEXT NOT NULL,
   action    TEXT NOT NULL,
@@ -113,5 +126,5 @@ CREATE TABLE change (
   data      TEXT
 );
 CREATE INDEX change_target ON change(target_id);
-CREATE INDEX change_at ON change(space_id, at);
+CREATE INDEX change_at ON change(at);
 `;

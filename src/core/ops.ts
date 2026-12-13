@@ -3,7 +3,7 @@
 // these keep the books.
 
 import { ITEM_KINDS, ITEM_STATES, TOPIC_KINDS, TOPIC_STATES } from './schema.ts';
-import { newId, shiftDate, today, tx } from './store.ts';
+import { ensureAccount, newId, shiftDate, today, tx } from './store.ts';
 import type { Ctx, Unit } from './store.ts';
 
 // An active task nobody has affirmed for this long, with no date ahead of it
@@ -104,21 +104,80 @@ function text(value: unknown, name: string): string {
 
 function logChange(ctx: Ctx, target: string, action: string, summary: string, data?: unknown): void {
   ctx.db
-    .prepare(
-      'INSERT INTO change (id, space_id, at, actor, client, target_id, action, summary, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    )
-    .run(newId('ch'), ctx.space, stamp(ctx), ctx.actor, ctx.client, target, action, summary, data ? JSON.stringify(data) : null);
+    .prepare('INSERT INTO change (id, at, account_id, client, target_id, action, summary, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(newId('ch'), stamp(ctx), ctx.account, ctx.client, target, action, summary, data ? JSON.stringify(data) : null);
 }
 
-// Looks a topic or person up by id or by name. Returns null when absent.
-function lookup(ctx: Ctx, table: 'topic' | 'person', ref: string): Row | null {
-  const prefix = table === 'topic' ? 'tp_' : 'pe_';
-  const column = ref.startsWith(prefix) ? 'id' : 'name';
+// ---------------------------------------------------------------- visibility
+//
+// Everything is private to the account that owns it, with one exception: a
+// topic can be shared with another account. Sharing a topic shares every
+// item about it, and about anything nested under it, unless the item is
+// marked private.
+
+const NESTED = `SELECT r.from_id FROM relation r JOIN seen ON r.to_id = seen.id
+                 WHERE r.rel = 'part_of' AND r.ended_at IS NULL AND r.from_id LIKE 'tp_%'`;
+
+// Ids of the topics this account can see, as a JSON array for json_each.
+function visibleTopics(ctx: Ctx): string {
+  const rows = ctx.db
+    .prepare(
+      `WITH RECURSIVE seen(id) AS (
+         SELECT id FROM topic WHERE owner_id = ?
+         UNION SELECT topic_id FROM share WHERE account_id = ? AND ended_at IS NULL
+         UNION ${NESTED})
+       SELECT id FROM seen`,
+    )
+    .all(ctx.account, ctx.account) as Row[];
+  return JSON.stringify(rows.map((r) => r.id));
+}
+
+// Ids of topics that someone other than their owner can see.
+function sharedTopics(ctx: Ctx): Set<string> {
+  const rows = ctx.db
+    .prepare(
+      `WITH RECURSIVE seen(id) AS (SELECT topic_id FROM share WHERE ended_at IS NULL UNION ${NESTED})
+       SELECT id FROM seen`,
+    )
+    .all() as Row[];
+  return new Set(rows.map((r) => r.id));
+}
+
+// Takes two parameters: the account id, then visibleTopics().
+const VISIBLE = `(i.owner_id = ? OR (i.private = 0 AND EXISTS (
+  SELECT 1 FROM relation v WHERE v.from_id = i.id AND v.rel = 'about' AND v.ended_at IS NULL
+     AND v.to_id IN (SELECT value FROM json_each(?)))))`;
+const vis = (ctx: Ctx) => [ctx.account, visibleTopics(ctx)];
+
+// Looks a topic up by id or name among those the account can see, preferring
+// its own when a name exists on both sides.
+function findTopic(ctx: Ctx, ref: string): Row | null {
+  const column = ref.startsWith('tp_') ? 'id' : 'name';
   const row = ctx.db
-    .prepare(`SELECT * FROM ${table} WHERE space_id = ? AND ${column} = ? COLLATE NOCASE`)
-    .get(ctx.space, ref.trim());
+    .prepare(
+      `SELECT * FROM topic WHERE ${column} = ? COLLATE NOCASE AND id IN (SELECT value FROM json_each(?))
+        ORDER BY owner_id = ? DESC LIMIT 1`,
+    )
+    .get(ref.trim(), visibleTopics(ctx), ctx.account);
   return (row as Row) ?? null;
 }
+
+// People are contacts in the account's own record. "me" is the account holder.
+function findPerson(ctx: Ctx, ref: string): Row | null {
+  const name = ref.trim();
+  const row =
+    name.toLowerCase() === 'me'
+      ? ctx.db.prepare('SELECT * FROM person WHERE owner_id = ? AND account_id = ?').get(ctx.account, ctx.account)
+      : ctx.db
+          .prepare(`SELECT * FROM person WHERE owner_id = ? AND ${name.startsWith('pe_') ? 'id' : 'name'} = ? COLLATE NOCASE`)
+          .get(ctx.account, name);
+  return (row as Row) ?? null;
+}
+
+// Two accounts each keep their own row for the same human. Relations may
+// point at either, so matching by person means matching all rows that stand
+// for the same account. Takes two parameters: person id, person account id.
+const SAME_PERSON = `(SELECT id FROM person WHERE id = ? OR account_id = ?)`;
 
 // Topics and people are created by mention: naming one that does not exist
 // brings it into being. `created` collects the names so the caller can tell
@@ -126,12 +185,12 @@ function lookup(ctx: Ctx, table: 'topic' | 'person', ref: string): Row | null {
 function ensureTopic(ctx: Ctx, spec: TopicSpec, created: string[]): string {
   const name = text(typeof spec === 'string' ? spec : spec?.name, 'topic name');
   const kind = typeof spec === 'string' || !spec.kind ? null : oneOf(spec.kind, TOPIC_KINDS, 'topic kind');
-  const existing = lookup(ctx, 'topic', name);
+  const existing = findTopic(ctx, name);
   if (existing) return existing.id;
   const id = newId('tp');
   ctx.db
-    .prepare('INSERT INTO topic (id, space_id, name, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(id, ctx.space, name, kind ?? 'reference', stamp(ctx), stamp(ctx));
+    .prepare('INSERT INTO topic (id, owner_id, name, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(id, ctx.account, name, kind ?? 'reference', stamp(ctx), stamp(ctx));
   logChange(ctx, id, 'created', `topic: ${name}`);
   created.push(name);
   return id;
@@ -139,12 +198,12 @@ function ensureTopic(ctx: Ctx, spec: TopicSpec, created: string[]): string {
 
 function ensurePerson(ctx: Ctx, rawName: unknown, created: string[]): string {
   const name = text(rawName, 'person name');
-  const existing = lookup(ctx, 'person', name);
+  const existing = findPerson(ctx, name);
   if (existing) return existing.id;
   const id = newId('pe');
   ctx.db
-    .prepare('INSERT INTO person (id, space_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-    .run(id, ctx.space, name, stamp(ctx), stamp(ctx));
+    .prepare('INSERT INTO person (id, owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(id, ctx.account, name, stamp(ctx), stamp(ctx));
   logChange(ctx, id, 'created', `person: ${name}`);
   created.push(name);
   return id;
@@ -153,9 +212,9 @@ function ensurePerson(ctx: Ctx, rawName: unknown, created: string[]): string {
 function link(ctx: Ctx, from: string, rel: string, to: string, basis = 'asserted', reason?: string): void {
   ctx.db
     .prepare(
-      'INSERT INTO relation (id, space_id, from_id, rel, to_id, reason, basis, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      'INSERT INTO relation (id, owner_id, from_id, rel, to_id, reason, basis, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
     )
-    .run(newId('re'), ctx.space, from, rel, to, reason ?? null, basis, stamp(ctx));
+    .run(newId('re'), ctx.account, from, rel, to, reason ?? null, basis, stamp(ctx));
 }
 
 // Ends live relations rather than deleting them. Omit `to` to end all of a kind.
@@ -166,7 +225,6 @@ function unlink(ctx: Ctx, from: string, rel: string, to?: string): void {
   ctx.db.prepare(sql).run(...args);
 }
 
-const VISIBLE = '(i.private_to IS NULL OR i.private_to = ?)';
 const DORMANT = `(i.kind = 'task' AND i.state = 'active' AND i.flagged = 0 AND
   max(substr(i.affirmed_at, 1, 10), coalesce(substr(i.due, 1, 10), ''), coalesce(substr(i.not_before, 1, 10), '')) < ?)`;
 const DEFERRED = `(i.state = 'active' AND i.not_before IS NOT NULL AND substr(i.not_before, 1, 10) > ?)`;
@@ -179,20 +237,26 @@ function isDormant(row: Row, cutoff: string): boolean {
   return latest < cutoff;
 }
 
+const rowById = (ctx: Ctx, id: string) => ctx.db.prepare('SELECT * FROM item WHERE id = ?').get(id) as Row;
+
 // Turns item rows into what an agent sees: only the fields that are set, with
 // relations resolved to names.
 function hydrate(ctx: Ctx, rows: Row[]): Row[] {
   if (!rows.length) return [];
-  const ids = rows.map((r) => r.id);
+  const marks = rows.map(() => '?').join(', ');
   const rels = ctx.db
     .prepare(
       `SELECT r.from_id, r.rel, r.to_id, COALESCE(t.name, p.name) AS label
          FROM relation r
          LEFT JOIN topic t ON t.id = r.to_id
          LEFT JOIN person p ON p.id = r.to_id
-        WHERE r.ended_at IS NULL AND r.from_id IN (${ids.map(() => '?').join(', ')})`,
+        WHERE r.ended_at IS NULL AND r.from_id IN (${marks})`,
     )
-    .all(...ids) as Row[];
+    .all(...rows.map((r) => r.id)) as Row[];
+  const others = new Map(
+    (ctx.db.prepare('SELECT id, name FROM account WHERE id != ?').all(ctx.account) as Row[]).map((a) => [a.id, a.name]),
+  );
+  const shared = sharedTopics(ctx);
   const cutoff = dormantCutoff(ctx);
 
   return rows.map((row) => {
@@ -208,41 +272,41 @@ function hydrate(ctx: Ctx, rows: Row[]): Row[] {
     if (row.tags) out.tags = JSON.parse(row.tags);
     if (row.fields) out.fields = JSON.parse(row.fields);
     if (row.flagged) out.flagged = true;
-    if (row.private_to) out.private = true;
     if (names('about', 'tp_').length) out.topics = names('about', 'tp_');
     if (names('about', 'pe_').length) out.people = names('about', 'pe_');
     if (names('owner', 'pe_').length) out.owner = names('owner', 'pe_')[0];
     if (names('waiting_on', 'pe_').length) out.waiting_on = names('waiting_on', 'pe_')[0];
     if (targets('blocks').length) out.blocks = targets('blocks');
     if (targets('part_of').length) out.part_of = targets('part_of')[0];
+    // Who else can see it, so the agent never has to guess.
+    if (row.private) out.private = true;
+    else if (mine.some((r) => r.rel === 'about' && shared.has(r.to_id))) out.shared = true;
+    if (row.owner_id !== ctx.account) out.added_by = others.get(row.owner_id);
     if (isDormant(row, cutoff)) out.dormant = true;
     return out;
   });
 }
 
 function getItem(ctx: Ctx, id: string): Row {
-  const row = ctx.db
-    .prepare(`SELECT * FROM item i WHERE i.id = ? AND i.space_id = ? AND ${VISIBLE}`)
-    .get(id, ctx.space, ctx.actor) as Row | undefined;
+  const row = ctx.db.prepare(`SELECT * FROM item i WHERE i.id = ? AND ${VISIBLE}`).get(id, ...vis(ctx)) as Row | undefined;
   if (!row) throw new InputError(`No item with id ${id}`);
   return row;
 }
 
+const INSERT_ITEM = `INSERT INTO item (id, owner_id, kind, body, detail, tags, fields, ref, due, not_before, at, repeat,
+                                       flagged, private, entry_id, affirmed_at, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
 function insertItem(ctx: Ctx, input: ItemInput, entryId: string | null, created: { topics: string[]; people: string[] }): string {
   const kind = oneOf(input.kind ?? 'note', ITEM_KINDS, 'kind');
-  if (input.private && !ctx.actor) throw new InputError('A private item needs a known person to be private to');
   const tags = cleanTags(input.tags);
   const id = newId('it');
   const now = stamp(ctx);
   ctx.db
-    .prepare(
-      `INSERT INTO item (id, space_id, kind, body, detail, tags, fields, ref, due, not_before, at, repeat, flagged,
-                         private_to, entry_id, affirmed_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
+    .prepare(INSERT_ITEM)
     .run(
       id,
-      ctx.space,
+      ctx.account,
       kind,
       text(input.body, 'body'),
       input.detail ?? null,
@@ -254,7 +318,7 @@ function insertItem(ctx: Ctx, input: ItemInput, entryId: string | null, created:
       dateOrNull(input.at, 'at'),
       repeatOrNull(input.repeat),
       input.flagged ? 1 : 0,
-      input.private ? ctx.actor : null,
+      input.private ? 1 : 0,
       entryId,
       now,
       now,
@@ -273,32 +337,30 @@ function insertItem(ctx: Ctx, input: ItemInput, entryId: string | null, created:
 
 // Records what was said (an immutable entry) and the items found in it.
 // Passing the same `key` again returns the first result instead of writing
-// twice, so an agent can safely retry.
+// twice, so an agent can safely retry. The entry itself is never shared;
+// only the items are, and only through a shared topic.
 export function capture(ctx: Ctx, input: CaptureInput): Row {
   const body = text(input?.text, 'text');
   return tx(ctx.db, () => {
     if (input.key) {
       const prior = ctx.db
-        .prepare('SELECT id FROM entry WHERE space_id = ? AND idem_key = ?')
-        .get(ctx.space, input.key) as Row | undefined;
+        .prepare('SELECT id FROM entry WHERE owner_id = ? AND idem_key = ?')
+        .get(ctx.account, input.key) as Row | undefined;
       if (prior) {
-        const rows = ctx.db
-          .prepare(`SELECT * FROM item i WHERE i.entry_id = ? AND ${VISIBLE} ORDER BY i.rowid`)
-          .all(prior.id, ctx.actor) as Row[];
+        const rows = ctx.db.prepare('SELECT * FROM item WHERE entry_id = ? ORDER BY rowid').all(prior.id) as Row[];
         return { entry_id: prior.id, repeated: true, items: hydrate(ctx, rows) };
       }
     }
 
     const entryId = newId('en');
     ctx.db
-      .prepare('INSERT INTO entry (id, space_id, at, actor, client, text, source, idem_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(entryId, ctx.space, stamp(ctx), ctx.actor, ctx.client, body, input.source ?? null, input.key ?? null);
+      .prepare('INSERT INTO entry (id, owner_id, at, client, text, source, idem_key) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(entryId, ctx.account, stamp(ctx), ctx.client, body, input.source ?? null, input.key ?? null);
 
     const created = { topics: [] as string[], people: [] as string[] };
     const ids = (input.items ?? []).map((item) => insertItem(ctx, item, entryId, created));
-    const rows = ids.map((id) => getItem(ctx, id));
 
-    const result: Row = { entry_id: entryId, items: hydrate(ctx, rows) };
+    const result: Row = { entry_id: entryId, items: hydrate(ctx, ids.map((id) => rowById(ctx, id))) };
     if (created.topics.length) result.created_topics = created.topics;
     if (created.people.length) result.created_people = created.people;
     return result;
@@ -310,8 +372,8 @@ export function capture(ctx: Ctx, input: CaptureInput): Row {
 // Structured query over items. By default returns active items and leaves
 // out dormant and deferred ones, reporting how many were left out.
 export function find(ctx: Ctx, q: FindInput = {}): Row {
-  const where = ['i.space_id = ?', VISIBLE];
-  const args: any[] = [ctx.space, ctx.actor];
+  const where = [VISIBLE];
+  const args: any[] = [...vis(ctx)];
 
   if (q.kind) {
     where.push('i.kind = ?');
@@ -323,24 +385,25 @@ export function find(ctx: Ctx, q: FindInput = {}): Row {
     args.push(oneOf(state, ITEM_STATES, 'state'));
   }
 
-  const related = (table: 'topic' | 'person', ref: string, rels: string[]): boolean => {
-    const target = lookup(ctx, table, ref);
-    if (!target) return false;
+  if (q.topic) {
+    const topic = findTopic(ctx, q.topic);
+    if (!topic) return { items: [], note: `No topic named "${q.topic}"` };
+    where.push(`EXISTS (SELECT 1 FROM relation r WHERE r.from_id = i.id AND r.rel = 'about' AND r.to_id = ? AND r.ended_at IS NULL)`);
+    args.push(topic.id);
+  }
+  const byPerson = (ref: string, rels: string[]): boolean => {
+    const person = findPerson(ctx, ref);
+    if (!person) return false;
     where.push(
-      `EXISTS (SELECT 1 FROM relation r WHERE r.from_id = i.id AND r.to_id = ? AND r.ended_at IS NULL
-               AND r.rel IN (${rels.map((r) => `'${r}'`).join(', ')}))`,
+      `EXISTS (SELECT 1 FROM relation r WHERE r.from_id = i.id AND r.ended_at IS NULL
+               AND r.rel IN (${rels.map((r) => `'${r}'`).join(', ')}) AND r.to_id IN ${SAME_PERSON})`,
     );
-    args.push(target.id);
+    args.push(person.id, person.account_id);
     return true;
   };
-  if (q.topic && !related('topic', q.topic, ['about'])) return { items: [], note: `No topic named "${q.topic}"` };
-  if (q.person && !related('person', q.person, ['about', 'owner', 'waiting_on'])) {
-    return { items: [], note: `No person named "${q.person}"` };
-  }
-  if (q.owner && !related('person', q.owner, ['owner'])) return { items: [], note: `No person named "${q.owner}"` };
-  if (q.waiting_on && !related('person', q.waiting_on, ['waiting_on'])) {
-    return { items: [], note: `No person named "${q.waiting_on}"` };
-  }
+  if (q.person && !byPerson(q.person, ['about', 'owner', 'waiting_on'])) return { items: [], note: `No person named "${q.person}"` };
+  if (q.owner && !byPerson(q.owner, ['owner'])) return { items: [], note: `No person named "${q.owner}"` };
+  if (q.waiting_on && !byPerson(q.waiting_on, ['waiting_on'])) return { items: [], note: `No person named "${q.waiting_on}"` };
 
   for (const tag of cleanTags(q.tags)) {
     where.push('EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = ?)');
@@ -416,8 +479,8 @@ function updateItem(ctx: Ctx, input: UpdateInput): Row {
   if (has('repeat')) set.repeat = repeatOrNull(input.repeat);
   if (has('flagged')) set.flagged = input.flagged ? 1 : 0;
   if (has('private')) {
-    if (input.private && !ctx.actor) throw new InputError('A private item needs a known person to be private to');
-    set.private_to = input.private ? ctx.actor : null;
+    if (before.owner_id !== ctx.account) throw new InputError('Only the person who added an item can make it private or not');
+    set.private = input.private ? 1 : 0;
   }
   if (has('add_tags') || has('remove_tags')) {
     const remove = new Set(cleanTags(input.remove_tags));
@@ -450,7 +513,7 @@ function updateItem(ctx: Ctx, input: UpdateInput): Row {
     relinked.push('topics');
   }
   for (const name of input.remove_topics ?? []) {
-    const topic = lookup(ctx, 'topic', name);
+    const topic = findTopic(ctx, name);
     if (topic) unlink(ctx, input.id, 'about', topic.id);
     relinked.push('topics');
   }
@@ -459,7 +522,7 @@ function updateItem(ctx: Ctx, input: UpdateInput): Row {
     relinked.push('people');
   }
   for (const name of input.remove_people ?? []) {
-    const person = lookup(ctx, 'person', name);
+    const person = findPerson(ctx, name);
     if (person) unlink(ctx, input.id, 'about', person.id);
     relinked.push('people');
   }
@@ -481,10 +544,13 @@ function updateItem(ctx: Ctx, input: UpdateInput): Row {
   const previous = Object.fromEntries(changed.map((key) => [key, before[key]]));
   logChange(ctx, input.id, action, `${action}${what.length ? ` (${what.join(', ')})` : ''}: ${set.body ?? before.body}`, previous);
 
-  const after = getItem(ctx, input.id);
+  // Relinking can take an item out of the caller's own view (removing the
+  // shared topic from someone else's item), so the result is read without
+  // the visibility filter and still describes what was done.
+  const after = rowById(ctx, input.id);
   const result: Row = { item: hydrate(ctx, [after])[0] };
   if (changed.includes('state') && after.state === 'done' && after.repeat && ['task', 'event'].includes(after.kind)) {
-    result.next = hydrate(ctx, [getItem(ctx, spawnNext(ctx, after))])[0];
+    result.next = hydrate(ctx, [rowById(ctx, spawnNext(ctx, after))])[0];
   }
   if (created.topics.length) result.created_topics = created.topics;
   if (created.people.length) result.created_people = created.people;
@@ -492,7 +558,8 @@ function updateItem(ctx: Ctx, input: UpdateInput): Row {
 }
 
 // Completing a repeating item creates its next occurrence, carrying the same
-// relations. Dates move forward by whole intervals until they are in the future.
+// relations and the same owner. Dates move forward by whole intervals until
+// they are in the future.
 function spawnNext(ctx: Ctx, done: Row): string {
   const [, count, unit] = REPEAT.exec(done.repeat)!;
   const every = Number(count ?? 1);
@@ -506,21 +573,16 @@ function spawnNext(ctx: Ctx, done: Row): string {
   const now = stamp(ctx);
   const hasDate = done.due || done.at || done.not_before;
   ctx.db
-    .prepare(
-      `INSERT INTO item (id, space_id, kind, body, detail, tags, fields, ref, due, not_before, at, repeat, flagged,
-                         private_to, entry_id, affirmed_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
+    .prepare(INSERT_ITEM)
     .run(
-      id, ctx.space, done.kind, done.body, done.detail, done.tags, done.fields, done.ref,
+      id, done.owner_id, done.kind, done.body, done.detail, done.tags, done.fields, done.ref,
       hasDate ? move(done.due) : shiftDate(day, every, unit as Unit),
-      move(done.not_before), move(done.at), done.repeat, done.flagged,
-      done.private_to, done.entry_id, now, now, now,
+      move(done.not_before), move(done.at), done.repeat, done.flagged, done.private, done.entry_id, now, now, now,
     );
   ctx.db
     .prepare(
-      `INSERT INTO relation (id, space_id, from_id, rel, to_id, reason, basis, created_at)
-       SELECT 're_' || lower(hex(randomblob(8))), space_id, ?, rel, to_id, reason, basis, ?
+      `INSERT INTO relation (id, owner_id, from_id, rel, to_id, reason, basis, created_at)
+       SELECT 're_' || lower(hex(randomblob(8))), owner_id, ?, rel, to_id, reason, basis, ?
          FROM relation WHERE from_id = ? AND ended_at IS NULL AND rel IN ('about', 'owner', 'part_of')`,
     )
     .run(id, now, done.id);
@@ -529,12 +591,14 @@ function spawnNext(ctx: Ctx, done: Row): string {
 }
 
 function updateTopic(ctx: Ctx, input: UpdateInput): Row {
-  const before = lookup(ctx, 'topic', input.id);
+  const before = findTopic(ctx, input.id);
   if (!before) throw new InputError(`No topic with id ${input.id}`);
   const set: Row = {};
   if (input.name !== undefined) {
     set.name = text(input.name, 'name');
-    const clash = lookup(ctx, 'topic', set.name);
+    const clash = ctx.db
+      .prepare('SELECT id, name FROM topic WHERE owner_id = ? AND name = ? COLLATE NOCASE')
+      .get(before.owner_id, set.name) as Row | undefined;
     if (clash && clash.id !== before.id) throw new InputError(`A topic named "${clash.name}" already exists (${clash.id})`);
   }
   if (input.kind !== undefined) set.kind = oneOf(input.kind, TOPIC_KINDS, 'kind');
@@ -550,18 +614,66 @@ function updateTopic(ctx: Ctx, input: UpdateInput): Row {
     if (input.part_of) link(ctx, before.id, 'part_of', ensureTopic(ctx, input.part_of, []));
     changed.push('part_of');
   }
+
+  const sharing = [...(input.share_with ?? []), ...(input.unshare_with ?? [])];
+  if (sharing.length && before.owner_id !== ctx.account) {
+    throw new InputError('Only the person who owns a topic can change who it is shared with');
+  }
+  for (const name of input.share_with ?? []) {
+    const other = accountFor(ctx, name);
+    if (other === ctx.account) throw new InputError('That topic is already yours');
+    ctx.db
+      .prepare('INSERT INTO share (id, topic_id, account_id, granted_by, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
+      .run(newId('sh'), before.id, other, ctx.account, stamp(ctx));
+    introduce(ctx, other);
+    changed.push(`shared with ${name}`);
+  }
+  for (const name of input.unshare_with ?? []) {
+    ctx.db
+      .prepare('UPDATE share SET ended_at = ? WHERE topic_id = ? AND account_id = ? AND ended_at IS NULL')
+      .run(stamp(ctx), before.id, accountFor(ctx, name));
+    changed.push(`no longer shared with ${name}`);
+  }
+
   logChange(ctx, before.id, 'updated', `updated (${changed.join(', ') || 'nothing'}): ${set.name ?? before.name}`,
     Object.fromEntries(changed.filter((k) => k in before).map((k) => [k, before[k]])));
-  return { topic: topicRecord(ctx, lookup(ctx, 'topic', before.id)!) };
+  return { topic: topicRecord(ctx, findTopic(ctx, before.id)!) };
+}
+
+// The account behind one of the caller's contacts. Locally an account is
+// made on the spot; in the hosted product this is where an invitation is
+// sent and the share waits for it to be accepted.
+function accountFor(ctx: Ctx, name: string): string {
+  const person = findPerson(ctx, name) ?? findPerson(ctx, ensurePerson(ctx, name, []))!;
+  if (person.account_id) return person.account_id;
+  const account = ensureAccount(ctx.db, person.name, stamp(ctx), ctx.timezone);
+  ctx.db.prepare('UPDATE person SET account_id = ? WHERE id = ?').run(account.id, person.id);
+  return account.id;
+}
+
+// Gives the other account a contact row for the caller, linked to the
+// caller's account, so that "owner: David" in their record and "me" in
+// David's mean the same person. Reuses an unlinked contact of the same name.
+function introduce(ctx: Ctx, other: string): void {
+  const me = (ctx.db.prepare('SELECT name FROM account WHERE id = ?').get(ctx.account) as Row).name;
+  if (ctx.db.prepare('SELECT 1 FROM person WHERE owner_id = ? AND account_id = ?').get(other, ctx.account)) return;
+  const sameName = ctx.db.prepare('SELECT id FROM person WHERE owner_id = ? AND name = ? COLLATE NOCASE').get(other, me) as Row | undefined;
+  if (sameName) {
+    ctx.db.prepare('UPDATE person SET account_id = ? WHERE id = ?').run(ctx.account, sameName.id);
+  } else {
+    ctx.db
+      .prepare('INSERT INTO person (id, owner_id, name, account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(newId('pe'), other, me, ctx.account, stamp(ctx), stamp(ctx));
+  }
 }
 
 function updatePerson(ctx: Ctx, input: UpdateInput): Row {
-  const before = lookup(ctx, 'person', input.id);
+  const before = findPerson(ctx, input.id);
   if (!before) throw new InputError(`No person with id ${input.id}`);
   const set: Row = {};
   if (input.name !== undefined) {
     set.name = text(input.name, 'name');
-    const clash = lookup(ctx, 'person', set.name);
+    const clash = findPerson(ctx, set.name);
     if (clash && clash.id !== before.id) throw new InputError(`A person named "${clash.name}" already exists (${clash.id})`);
   }
   for (const key of ['context', 'contact']) if (input[key] !== undefined) set[key] = input[key] ?? null;
@@ -571,7 +683,7 @@ function updatePerson(ctx: Ctx, input: UpdateInput): Row {
   ctx.db.prepare(`UPDATE person SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...columns.map((c) => set[c]), before.id);
   logChange(ctx, before.id, 'updated', `updated (${changed.join(', ') || 'nothing'}): ${set.name ?? before.name}`,
     Object.fromEntries(changed.map((k) => [k, before[k]])));
-  return { person: personRecord(lookup(ctx, 'person', before.id)!) };
+  return { person: personRecord(ctx, findPerson(ctx, before.id)!) };
 }
 
 // ---------------------------------------------------------------- view
@@ -583,36 +695,47 @@ function topicRecord(ctx: Ctx, row: Row): Row {
     .prepare(`SELECT t.name FROM relation r JOIN topic t ON t.id = r.to_id WHERE r.from_id = ? AND r.rel = 'part_of' AND r.ended_at IS NULL`)
     .get(row.id) as Row | undefined;
   if (parent) out.part_of = parent.name;
+  if (row.owner_id !== ctx.account) {
+    out.owned_by = (ctx.db.prepare('SELECT name FROM account WHERE id = ?').get(row.owner_id) as Row).name;
+  }
+  const shares = ctx.db
+    .prepare('SELECT a.name FROM share s JOIN account a ON a.id = s.account_id WHERE s.topic_id = ? AND s.ended_at IS NULL ORDER BY a.name')
+    .all(row.id) as Row[];
+  if (shares.length) out.shared_with = shares.map((s) => s.name);
+  else if (sharedTopics(ctx).has(row.id)) out.shared = 'through the topic it is part of';
   return out;
 }
 
-function personRecord(row: Row): Row {
+function personRecord(ctx: Ctx, row: Row): Row {
   const out: Row = { id: row.id, name: row.name };
   if (row.context) out.context = row.context;
   if (row.contact) out.contact = row.contact;
-  if (row.is_member) out.member = true;
+  if (row.account_id === ctx.account) out.you = true;
+  else if (row.account_id) out.has_account = true;
   return out;
 }
 
 function history(ctx: Ctx, where: string, args: any[], limit = 15): Row[] {
-  return ctx.db
+  const rows = ctx.db
     .prepare(
-      `SELECT c.at, c.summary, c.client, p.name AS by
-         FROM change c LEFT JOIN person p ON p.id = c.actor
-        WHERE c.space_id = ? AND ${where}
-          AND NOT EXISTS (SELECT 1 FROM item i WHERE i.id = c.target_id AND NOT ${VISIBLE})
+      `SELECT c.at, c.summary, c.client, a.name AS by
+         FROM change c JOIN account a ON a.id = c.account_id
+        WHERE ${where}
+          AND (c.target_id NOT LIKE 'it_%' OR EXISTS (SELECT 1 FROM item i WHERE i.id = c.target_id AND ${VISIBLE}))
         ORDER BY c.at DESC, c.rowid DESC LIMIT ?`,
     )
-    .all(ctx.space, ...args, ctx.actor, limit) as Row[];
+    .all(...args, ...vis(ctx), limit) as Row[];
+  return rows.map((r) => ({ ...r }));
 }
 
-// The page as a view. With no ref: the whole space at a glance. With a topic
-// or person (name or id): everything that refers to it, computed on demand.
+// The page as a view. With no ref: everything the account can see at a
+// glance. With a topic or person (name or id): everything that refers to it,
+// computed on demand.
 export function view(ctx: Ctx, input: { ref?: string } = {}): Row {
   if (!input.ref) return overview(ctx);
-  const topic = lookup(ctx, 'topic', input.ref);
+  const topic = findTopic(ctx, input.ref);
   if (topic) return topicView(ctx, topic);
-  const person = lookup(ctx, 'person', input.ref);
+  const person = findPerson(ctx, input.ref);
   if (person) return personView(ctx, person);
   throw new InputError(`Nothing named "${input.ref}". Call view with no ref to see what exists.`);
 }
@@ -621,31 +744,41 @@ function overview(ctx: Ctx): Row {
   const live = `r.rel = 'about' AND r.ended_at IS NULL AND ${VISIBLE}`;
   const topics = ctx.db
     .prepare(
-      `SELECT t.id, t.name, t.kind, t.state, t.summary,
+      `SELECT t.*,
               (SELECT COUNT(*) FROM relation r JOIN item i ON i.id = r.from_id
                 WHERE r.to_id = t.id AND i.state = 'active' AND ${live}) AS active_items,
               (SELECT MAX(i.updated_at) FROM relation r JOIN item i ON i.id = r.from_id
                 WHERE r.to_id = t.id AND ${live}) AS last_activity
-         FROM topic t WHERE t.space_id = ?
+         FROM topic t WHERE t.id IN (SELECT value FROM json_each(?))
         ORDER BY t.state = 'active' DESC, last_activity DESC`,
     )
-    .all(ctx.actor, ctx.actor, ctx.space) as Row[];
+    .all(...vis(ctx), ...vis(ctx), visibleTopics(ctx)) as Row[];
   const people = ctx.db
     .prepare(
-      `SELECT p.id, p.name, p.context, p.is_member,
+      `SELECT p.*,
               (SELECT COUNT(*) FROM relation r JOIN item i ON i.id = r.from_id
-                WHERE r.to_id = p.id AND r.rel = 'owner' AND r.ended_at IS NULL AND i.state = 'active' AND ${VISIBLE}) AS owns
-         FROM person p WHERE p.space_id = ? ORDER BY p.is_member DESC, p.name`,
+                WHERE r.rel = 'owner' AND r.ended_at IS NULL AND i.state = 'active' AND ${VISIBLE}
+                  AND r.to_id IN (SELECT id FROM person WHERE id = p.id OR account_id = p.account_id)) AS owns
+         FROM person p WHERE p.owner_id = ? ORDER BY p.account_id IS ? DESC, p.name`,
     )
-    .all(ctx.actor, ctx.space) as Row[];
+    .all(...vis(ctx), ctx.account, ctx.account) as Row[];
   const tags = ctx.db
     .prepare(
       `SELECT j.value AS tag, COUNT(*) AS active_items FROM item i, json_each(i.tags) j
-        WHERE i.space_id = ? AND i.state = 'active' AND ${VISIBLE} GROUP BY j.value ORDER BY active_items DESC`,
+        WHERE i.state = 'active' AND ${VISIBLE} GROUP BY j.value ORDER BY active_items DESC`,
     )
-    .all(ctx.space, ctx.actor) as Row[];
-  const strip = (row: Row) => Object.fromEntries(Object.entries(row).filter(([, v]) => v !== null && v !== 0));
-  return { today: today(ctx), topics: topics.map(strip), people: people.map(strip), tags: tags.map(strip) };
+    .all(...vis(ctx)) as Row[];
+  return {
+    today: today(ctx),
+    topics: topics.map((t) => {
+      const out = topicRecord(ctx, t);
+      if (t.active_items) out.active_items = t.active_items;
+      if (t.last_activity) out.last_activity = t.last_activity;
+      return out;
+    }),
+    people: people.map((p) => ({ ...personRecord(ctx, p), ...(p.owns ? { owns: p.owns } : {}) })),
+    tags: tags.map((t) => ({ ...t })),
+  };
 }
 
 function topicView(ctx: Ctx, topic: Row): Row {
@@ -656,7 +789,7 @@ function topicView(ctx: Ctx, topic: Row): Row {
         WHERE r.to_id = ? AND r.rel = 'about' AND r.ended_at IS NULL AND i.state != 'active' AND ${VISIBLE}
         ORDER BY i.closed_at DESC LIMIT 10`,
     )
-    .all(topic.id, ctx.actor) as Row[];
+    .all(topic.id, ...vis(ctx)) as Row[];
   const children = ctx.db
     .prepare(`SELECT t.name FROM relation r JOIN topic t ON t.id = r.from_id WHERE r.to_id = ? AND r.rel = 'part_of' AND r.ended_at IS NULL`)
     .all(topic.id) as Row[];
@@ -679,7 +812,7 @@ function personView(ctx: Ctx, person: Row): Row {
   const waiting = find(ctx, { waiting_on: person.id, limit: 200 }).items as Row[];
   const seen = new Set([...owns, ...waiting].map((item) => item.id));
   const about = (find(ctx, { person: person.id, limit: 200 }).items as Row[]).filter((item) => !seen.has(item.id));
-  const out: Row = { person: personRecord(person) };
+  const out: Row = { person: personRecord(ctx, person) };
   if (owns.length) out.owns = owns;
   if (waiting.length) out.waiting_on_them = waiting;
   if (about.length) out.about = about;
@@ -698,17 +831,17 @@ export function review(ctx: Ctx, input: { for?: string; ask_limit?: number; hori
   const askLimit = Math.min(Math.max(Number(input.ask_limit ?? 3), 0), 10);
   const cutoff = dormantCutoff(ctx);
 
-  const where = [`i.space_id = ?`, `i.state = 'active'`, VISIBLE];
-  const args: any[] = [ctx.space, ctx.actor];
+  const where = [`i.state = 'active'`, VISIBLE];
+  const args: any[] = [...vis(ctx)];
   if (input.for) {
-    const person = lookup(ctx, 'person', input.for);
+    const person = findPerson(ctx, input.for);
     if (!person) throw new InputError(`No person named "${input.for}"`);
     // Theirs, or nobody's.
     where.push(
-      `(EXISTS (SELECT 1 FROM relation r WHERE r.from_id = i.id AND r.rel = 'owner' AND r.to_id = ? AND r.ended_at IS NULL)
+      `(EXISTS (SELECT 1 FROM relation r WHERE r.from_id = i.id AND r.rel = 'owner' AND r.ended_at IS NULL AND r.to_id IN ${SAME_PERSON})
         OR NOT EXISTS (SELECT 1 FROM relation r WHERE r.from_id = i.id AND r.rel = 'owner' AND r.ended_at IS NULL))`,
     );
-    args.push(person.id);
+    args.push(person.id, person.account_id);
   }
   const base = where.join(' AND ');
   const select = (extra: string, extraArgs: any[], order: string, limit: number) =>
