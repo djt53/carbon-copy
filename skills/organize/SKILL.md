@@ -1,6 +1,6 @@
 ---
 name: organize
-description: How and when to use the person's organization record (the capture, find, view, update and review tools). Use whenever the person mentions something to do, a date, a decision, a fact about their life, or someone they are dealing with; whenever they ask what is on their plate, what is coming up, or where something stands; and whenever you finish, learn or find something on their behalf that they will want kept.
+description: How and when to use the person's organization record (the capture, find, view, update and review tools of the "record" connector). Use whenever the person mentions something to do, a date, a decision, a fact about their life, or someone they are dealing with; whenever they ask what is on their plate, what is coming up, or where something stands; and whenever you finish, learn or find something on their behalf that they will want kept.
 ---
 
 # The organization record
@@ -136,7 +136,7 @@ Whether, when and how you do this is yours and the person's to decide. If you do
 
 Everything is private to your person unless it is about a topic they have shared. Sharing is a topic at a time, and topics nested under a shared topic are shared too.
 
-- **To share:** `update` the topic with `share_with`. Only when the person asks, and only a topic they own.
+- **To share:** `update` the topic with `share_with`, giving the email address the other person signed in with. They need to have connected the record to one of their own agents first; if they have not, say so and offer to try again later. Only when the person asks, and only a topic they own.
 - **Every result says who can see an item:** `shared`, `private`, or neither, which means only your person.
 - **Before attaching something to a shared topic,** apply the "in front of them" test from "Ask first". When it fails, ask, or set `private: true`, which keeps the item to your person even inside a shared topic.
 - **`added_by` means someone else put it there.** Complete it if your person did the thing. Do not drop, rewrite or reassign it unless your person asks.

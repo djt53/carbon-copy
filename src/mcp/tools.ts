@@ -138,7 +138,7 @@ export const TOOLS = [
         remove_people: names,
         blocks: { ...names, description: 'Ids of items this one blocks. Replaces the current set.' },
         part_of: { type: 'string', description: 'Item: id of the parent item. Topic: name of the parent topic; a nested topic is shared with whoever the parent is shared with.' },
-        share_with: { ...names, description: 'Topics only: people to share this topic with. They will see everything about it and about topics nested under it, except private items. Only when the person asks.' },
+        share_with: { ...names, description: 'Topics only: who to share this topic with, as the email address each person signed in with (a contact already shared with can be named instead). They must have connected the record to one of their own agents first; if not, you get an error to pass on. They will see everything about the topic and about topics nested under it, except private items. Only when the person asks.' },
         unshare_with: { ...names, description: 'Topics only: people to stop sharing this topic with.' },
         supersedes: { type: 'string', description: 'Id of the item this one replaces.' },
         name: { type: 'string', description: 'Topics and people only.' },
