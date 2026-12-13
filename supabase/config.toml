@@ -1,0 +1,6 @@
+project_id = "apnmhbuhaqabrzfhucua"
+
+# The function checks the token itself, so that unauthenticated discovery
+# requests reach it.
+[functions.mcp]
+verify_jwt = false

@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Your record</title>
+<style>
+  :root { --bg: #f7f5f0; --ink: #1d1c1a; --soft: #6b6862; --line: #dcd8cf; --card: #fffdf9; --accent: #1d1c1a; --on-accent: #f7f5f0; --bad: #9a3324; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151413; --ink: #ece9e2; --soft: #9a968d; --line: #33302c; --card: #1c1b19; --accent: #ece9e2; --on-accent: #151413; --bad: #e08a78; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); color: var(--ink);
+         font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { width: 100%; max-width: 400px; }
+  h1 { font: 400 30px/1.2 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; margin: 0 0 10px; letter-spacing: -0.01em; }
+  p { margin: 0 0 16px; color: var(--soft); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; margin-top: 22px; }
+  dl { margin: 0; }
+  dt { font-weight: 600; font-size: 14px; }
+  dd { margin: 2px 0 14px; color: var(--soft); font-size: 14px; }
+  dd:last-child { margin-bottom: 0; }
+  label { display: block; font-size: 13px; color: var(--soft); margin: 14px 0 5px; }
+  input { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: inherit; }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  button { font: inherit; cursor: pointer; border-radius: 9px; padding: 11px 16px; border: 1px solid var(--line); background: transparent; color: var(--ink); }
+  button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .row { display: flex; gap: 10px; margin-top: 20px; }
+  .row button { flex: 1; }
+  .link { border: 0; padding: 0; background: none; color: var(--soft); text-decoration: underline; font-size: 14px; }
+  .foot { margin-top: 16px; font-size: 14px; color: var(--soft); }
+  .error { color: var(--bad); font-size: 14px; margin: 14px 0 0; min-height: 1px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <section id="loading"><p>One moment…</p></section>
+
+  <section id="signin" hidden>
+    <h1 id="signin-title">Sign in to your record</h1>
+    <p>One account, so that every agent you connect reaches the same record.</p>
+    <form id="form" class="card">
+      <div id="name-field" hidden>
+        <label for="name">Your first name</label>
+        <input id="name" autocomplete="given-name">
+      </div>
+      <label for="email" style="margin-top:0" id="email-label">Email</label>
+      <input id="email" type="email" autocomplete="email" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" minlength="8" required>
+      <div class="row"><button class="primary" id="submit">Sign in</button></div>
+      <p class="error" id="form-error" role="alert"></p>
+    </form>
+    <p class="foot"><span id="switch-text">First time here?</span> <button class="link" id="switch">Create an account</button></p>
+  </section>
+
+  <section id="consent" hidden>
+    <h1>Connect <span id="client">this agent</span> to your record?</h1>
+    <p>Signed in as <span id="who"></span>. <button class="link" id="signout">Not you?</button></p>
+    <div class="card">
+      <dl>
+        <dt>What it can do</dt>
+        <dd>Save tasks, dates, decisions and notes for you, and read what your other agents have saved.</dd>
+        <dt>What the account is for</dt>
+        <dd>Identity, so each agent reaches the same record, and storage, to keep what your agents save for you in a secure database.</dd>
+        <dt>What it cannot do</dt>
+        <dd>It never reads your email, calendar or files. It only receives what an agent chooses to save.</dd>
+        <dt>Leaving</dt>
+        <dd>This is an early test version. To have your record exported or deleted, ask the person who invited you.</dd>
+      </dl>
+    </div>
+    <div class="row">
+      <button id="deny">Cancel</button>
+      <button class="primary" id="approve">Connect</button>
+    </div>
+    <p class="error" id="consent-error" role="alert"></p>
+  </section>
+
+  <section id="idle" hidden>
+    <h1>You are signed in</h1>
+    <p>Signed in as <span id="idle-who"></span>. To connect an agent, add this record from the agent's own settings; it will bring you back here.</p>
+    <button id="idle-signout">Sign out</button>
+  </section>
+
+  <section id="failed" hidden>
+    <h1>That did not work</h1>
+    <p id="failed-text"></p>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script>
+(async () => {
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => ['loading', 'signin', 'consent', 'idle', 'failed'].forEach((s) => ($(s).hidden = s !== id));
+  const fail = (text) => { $('failed-text').textContent = text; show('failed'); };
+
+  const client = supabase.createClient('https://apnmhbuhaqabrzfhucua.supabase.co', 'sb_publishable_1Uepq2A-vNjitBtgOxXboQ_eAJS6o_s');
+  const authorizationId = new URLSearchParams(location.search).get('authorization_id');
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let creating = false;
+
+  function setMode(next) {
+    creating = next;
+    $('signin-title').textContent = creating ? 'Create your record' : 'Sign in to your record';
+    $('name-field').hidden = !creating;
+    $('email-label').style.marginTop = creating ? '' : '0';
+    $('submit').textContent = creating ? 'Create account' : 'Sign in';
+    $('password').autocomplete = creating ? 'new-password' : 'current-password';
+    $('switch-text').textContent = creating ? 'Already have one?' : 'First time here?';
+    $('switch').textContent = creating ? 'Sign in' : 'Create an account';
+    $('form-error').textContent = '';
+  }
+
+  async function route() {
+    const { data: { user } } = await client.auth.getUser();
+    if (!user) return show('signin');
+    // Keep the timezone current so "today" means the person's today.
+    if (user.user_metadata?.timezone !== timezone) await client.auth.updateUser({ data: { timezone } });
+    if (!authorizationId) { $('idle-who').textContent = user.email; return show('idle'); }
+
+    const { data, error } = await client.auth.oauth.getAuthorizationDetails(authorizationId);
+    if (error) return fail(error.message + ' Go back to your agent and connect again.');
+    // Already approved for this agent before: go straight back.
+    if (data && !('authorization_id' in data) && data.redirect_url) return location.replace(data.redirect_url);
+    $('client').textContent = data?.client?.name || 'this agent';
+    $('who').textContent = user.email;
+    show('consent');
+  }
+
+  $('switch').addEventListener('click', () => setMode(!creating));
+
+  $('form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('submit').disabled = true;
+    $('form-error').textContent = '';
+    const email = $('email').value.trim();
+    const password = $('password').value;
+    const { data, error } = creating
+      ? await client.auth.signUp({ email, password, options: { data: { name: $('name').value.trim() || email.split('@')[0], timezone } } })
+      : await client.auth.signInWithPassword({ email, password });
+    $('submit').disabled = false;
+    if (error) return ($('form-error').textContent = error.message);
+    if (!data.session) return ($('form-error').textContent = 'Check your email to confirm the address, then sign in here.');
+    route();
+  });
+
+  const signOut = async () => { await client.auth.signOut(); setMode(false); show('signin'); };
+  $('signout').addEventListener('click', signOut);
+  $('idle-signout').addEventListener('click', signOut);
+
+  const decide = (approve) => async () => {
+    $('approve').disabled = $('deny').disabled = true;
+    const { data, error } = approve
+      ? await client.auth.oauth.approveAuthorization(authorizationId)
+      : await client.auth.oauth.denyAuthorization(authorizationId);
+    if (error || !data?.redirect_url) {
+      $('approve').disabled = $('deny').disabled = false;
+      return ($('consent-error').textContent = error?.message || 'No way back to the agent was returned. Connect again from the agent.');
+    }
+    location.replace(data.redirect_url);
+  };
+  $('approve').addEventListener('click', decide(true));
+  $('deny').addEventListener('click', decide(false));
+
+  if (!client.auth.oauth) return fail('This page could not load what it needs. Try again in a moment.');
+  route().catch((err) => fail(err.message));
+})();
+</script>
+</body>
+</html>

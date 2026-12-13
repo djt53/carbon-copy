@@ -68,8 +68,9 @@ const stamp = (ctx: Ctx) => ctx.now().toISOString();
 const all = (ctx: Ctx, sql: string, ...args: unknown[]): Promise<Row[]> => ctx.db.all(sql, args);
 const get = async (ctx: Ctx, sql: string, ...args: unknown[]): Promise<Row | undefined> => (await ctx.db.all(sql, args))[0];
 
-// A JSON array passed as one parameter, used as a set.
-const LIST = `(SELECT jsonb_array_elements_text(?::jsonb))`;
+// A JSON array passed as one parameter, used as a set. The parameter is
+// typed as text so that no driver encodes it as JSON a second time.
+const LIST = `(SELECT jsonb_array_elements_text(?::text::jsonb))`;
 
 function oneOf(value: unknown, allowed: readonly string[], name: string): string {
   if (typeof value !== 'string' || !allowed.includes(value)) {
