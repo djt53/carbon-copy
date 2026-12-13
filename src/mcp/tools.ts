@@ -1,0 +1,161 @@
+// The tool surface. Five coarse tools rather than many CRUD endpoints: the
+// descriptions have to carry the method on their own, because a host may load
+// the tools without the skill.
+
+import { capture, find, review, update, view } from '../core/ops.ts';
+import type { Ctx } from '../core/store.ts';
+
+const date = { type: 'string', description: 'ISO date (2027-01-31) or datetime (2027-01-31T09:00)' };
+const names = { type: 'array', items: { type: 'string' } };
+
+const itemProperties = {
+  kind: {
+    type: 'string',
+    enum: ['task', 'event', 'note', 'decision', 'question'],
+    description:
+      'task = something to act on; event = happens at a time; note = worth remembering; decision = a choice made, with the reasoning in detail; question = unresolved. Default note.',
+  },
+  body: { type: 'string', description: 'One commitment or one fact, in a short sentence.' },
+  detail: { type: 'string', description: 'Longer text: reasoning, background, the content of the note.' },
+  topics: {
+    ...names,
+    description:
+      'Names of the projects, areas or subjects this is about. A name that does not exist yet is created, so reuse existing names exactly (see view).',
+  },
+  people: { ...names, description: 'Names of people this is about.' },
+  owner: { type: 'string', description: 'Name of the person responsible.' },
+  waiting_on: { type: 'string', description: 'Name of the person whose move it is.' },
+  due: { ...date, description: 'When it must be done by.' },
+  not_before: { ...date, description: 'Hide until this date, then resurface.' },
+  at: { ...date, description: 'When an event happens.' },
+  repeat: { type: 'string', description: '"every week", "every 3 months", "every year". Completing it creates the next one.' },
+  flagged: {
+    type: 'boolean',
+    description: 'The person said this matters. Set or clear only when the person says so, never on your own judgment.',
+  },
+  private: { type: 'boolean', description: 'Visible only to the person you act for, not to others who share the space.' },
+  fields: { type: 'object', description: 'Free-form structured attributes, e.g. {"policy_number": "...", "premium": 1200}.' },
+  ref: { type: 'string', description: 'Link or path to where the full document lives.' },
+};
+
+// On update, topics and people change through add_/remove_ instead.
+const { topics: _topics, people: _people, ...editableProperties } = itemProperties;
+
+export const TOOLS = [
+  {
+    name: 'capture',
+    description:
+      'Record something the person said or that you observed, plus the tasks, events, notes, decisions and questions in it. Use this whenever something worth keeping comes up; the person should never have to ask for it or say where it goes. Topics and people are created by naming them. Safe to retry with the same key.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['text'],
+      properties: {
+        text: { type: 'string', description: 'What was said or observed, close to the original words. Kept as the permanent record.' },
+        source: { type: 'string', description: 'Where it came from: a link to the email, document or message.' },
+        key: { type: 'string', description: 'Any unique string for this capture. Repeating it returns the first result instead of writing twice.' },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['body'],
+            properties: {
+              ...itemProperties,
+              basis: {
+                type: 'string',
+                enum: ['asserted', 'inferred'],
+                description: 'asserted = the person said which topics and people this belongs to; inferred = you worked it out. Default asserted.',
+              },
+            },
+          },
+        },
+      },
+    },
+    run: capture,
+  },
+  {
+    name: 'find',
+    description:
+      'Search items. Returns active ones by default and leaves out dormant tasks (untouched for 30 days) and deferred ones, reporting how many it left out.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['task', 'event', 'note', 'decision', 'question'] },
+        state: { type: 'string', enum: ['active', 'done', 'dropped', 'any'], description: 'Default active.' },
+        topic: { type: 'string', description: 'Topic name or id.' },
+        person: { type: 'string', description: 'Anything involving this person.' },
+        owner: { type: 'string' },
+        waiting_on: { type: 'string' },
+        text: { type: 'string', description: 'Words to look for in the body or detail.' },
+        due_by: date,
+        due_from: date,
+        flagged: { type: 'boolean' },
+        unfiled: { type: 'boolean', description: 'Only items not yet attached to any topic or person.' },
+        include_hidden: { type: 'boolean', description: 'Include dormant and deferred items.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+    run: find,
+  },
+  {
+    name: 'view',
+    description:
+      'With no ref: every topic and person in the space, with activity counts. Call this first in a conversation so you reuse existing names. With a topic or person name: everything that refers to it, its open items by kind, what closed recently and its history.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: { ref: { type: 'string', description: 'Topic or person, by name or id.' } },
+    },
+    run: view,
+  },
+  {
+    name: 'update',
+    description:
+      'Change one record by id. For an item: edit it, complete it (state done), drop it (state dropped, with a resolution saying why), move its dates, or relink it. Calling with only an id affirms that a task still matters, which keeps it from going dormant. For a topic (tp_) or person (pe_): rename or describe it. Nothing is ever deleted.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string' },
+        ...editableProperties,
+        state: { type: 'string', description: 'Items: active, done, dropped. Topics: active, paused, done, dropped.' },
+        resolution: { type: 'string', description: 'The answer to a question, the outcome, or why something was dropped.' },
+        add_topics: names,
+        remove_topics: names,
+        add_people: names,
+        remove_people: names,
+        blocks: { ...names, description: 'Ids of items this one blocks. Replaces the current set.' },
+        part_of: { type: 'string', description: 'Item: id of the parent item. Topic: name of the parent topic.' },
+        supersedes: { type: 'string', description: 'Id of the item this one replaces.' },
+        name: { type: 'string', description: 'Topics and people only.' },
+        summary: { type: 'string', description: 'Topics only: one line on what it is.' },
+        context: { type: 'string', description: 'People only: who they are to the person.' },
+        contact: { type: 'string', description: 'People only.' },
+      },
+    },
+    run: update,
+  },
+  {
+    name: 'review',
+    description:
+      'The digest to read before a check-in: overdue, due soon, upcoming events, who is being waited on, unfiled items, and a small capped set of dormant tasks to raise with the person (keep, reschedule or drop). Raise only those; do not ask about the rest.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        for: { type: 'string', description: 'Limit to one person: what they own, plus what nobody owns.' },
+        horizon_days: { type: 'integer', minimum: 1, maximum: 90, description: 'How far ahead to look. Default 7.' },
+        ask_limit: { type: 'integer', minimum: 0, maximum: 10, description: 'How many dormant tasks to surface. Default 3.' },
+      },
+    },
+    run: review,
+  },
+] as const;
+
+export function callTool(ctx: Ctx, name: string, args: unknown): unknown {
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) throw new Error(`Unknown tool: ${name}`);
+  return (tool.run as (ctx: Ctx, input: any) => unknown)(ctx, args ?? {});
+}
