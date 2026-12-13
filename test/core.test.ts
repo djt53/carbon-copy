@@ -1,0 +1,229 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openContext } from '../src/core/store.ts';
+import { shiftDate } from '../src/core/store.ts';
+import { capture, find, review, update, view, InputError } from '../src/core/ops.ts';
+
+// A context with a clock the test controls.
+function setup(start = '2026-12-13T15:00:00Z') {
+  const clock = { now: new Date(start) };
+  const ctx = openContext({
+    path: ':memory:',
+    timezone: 'UTC',
+    actor: 'David',
+    client: 'test',
+    now: () => clock.now,
+  });
+  const advance = (days: number) => {
+    clock.now = new Date(clock.now.getTime() + days * 86_400_000);
+  };
+  return { ctx, advance };
+}
+
+test('capture creates the entry, its items, and topics and people by mention', () => {
+  const { ctx } = setup();
+  const result = capture(ctx, {
+    text: 'Furnace is making a noise. Sam will call the HVAC guy this week.',
+    items: [
+      { kind: 'task', body: 'Call HVAC about furnace noise', owner: 'Sam', topics: [{ name: 'House', kind: 'area' }], due: '2026-12-18' },
+      { kind: 'note', body: 'Furnace started rattling on startup', topics: ['House'] },
+    ],
+  });
+
+  assert.equal(result.items.length, 2);
+  assert.deepEqual(result.created_topics, ['House']);
+  assert.deepEqual(result.created_people, ['Sam']);
+  assert.equal(result.items[0].owner, 'Sam');
+  assert.deepEqual(result.items[1].topics, ['House']);
+
+  const page = view(ctx, { ref: 'house' });
+  assert.equal(page.topic.kind, 'area');
+  assert.equal(page.tasks.length, 1);
+  assert.equal(page.notes.length, 1);
+  assert.ok(page.history.length >= 3);
+});
+
+test('capture with the same key writes once', () => {
+  const { ctx } = setup();
+  const input = { text: 'Renew passport', key: 'msg-42', items: [{ kind: 'task' as const, body: 'Renew passport' }] };
+  const first = capture(ctx, input);
+  const second = capture(ctx, input);
+  assert.equal(second.repeated, true);
+  assert.equal(second.entry_id, first.entry_id);
+  assert.equal(find(ctx, {}).items.length, 1);
+});
+
+test('bad input is rejected with a message and leaves nothing behind', () => {
+  const { ctx } = setup();
+  assert.throws(
+    () => capture(ctx, { text: 'x', items: [{ kind: 'task', body: 'ok' }, { kind: 'task', body: 'bad', due: 'next Tuesday' }] }),
+    InputError,
+  );
+  assert.equal(find(ctx, { state: 'any' }).items.length, 0);
+  assert.equal(view(ctx).topics.length, 0);
+});
+
+test('find filters by topic, person and text', () => {
+  const { ctx } = setup();
+  capture(ctx, {
+    text: 'planning',
+    items: [
+      { kind: 'task', body: 'Book flights', topics: ['Lisbon trip'], owner: 'David' },
+      { kind: 'task', body: 'Ask Rollie about the hall', topics: ['Council'], waiting_on: 'Rollie' },
+      { kind: 'question', body: 'Do we need travel insurance?', topics: ['Lisbon trip'] },
+    ],
+  });
+  assert.equal(find(ctx, { topic: 'Lisbon trip' }).items.length, 2);
+  assert.equal(find(ctx, { topic: 'Lisbon trip', kind: 'question' }).items.length, 1);
+  assert.equal(find(ctx, { waiting_on: 'Rollie' }).items[0].body, 'Ask Rollie about the hall');
+  assert.equal(find(ctx, { text: 'flights' }).items.length, 1);
+  assert.match(find(ctx, { topic: 'Nope' }).note, /No topic/);
+});
+
+test('completing a repeating task creates the next one with the same links', () => {
+  const { ctx } = setup();
+  const { items } = capture(ctx, {
+    text: 'Pool filter needs cleaning monthly',
+    items: [{ kind: 'task', body: 'Clean pool filter', topics: ['House'], owner: 'David', due: '2026-12-31', repeat: 'every month' }],
+  });
+  const result = update(ctx, { id: items[0].id, state: 'done' });
+  assert.equal(result.item.state, 'done');
+  assert.equal(result.next.due, '2027-01-31');
+  assert.equal(result.next.owner, 'David');
+  assert.deepEqual(result.next.topics, ['House']);
+  assert.equal(find(ctx, { topic: 'House' }).items.length, 1);
+});
+
+test('a long-overdue repeating task skips ahead to the next future date', () => {
+  const { ctx } = setup();
+  const { items } = capture(ctx, { text: 'x', items: [{ kind: 'task', body: 'Water plants', due: '2026-11-01', repeat: 'every week' }] });
+  assert.equal(update(ctx, { id: items[0].id, state: 'done' }).next.due, '2026-12-20');
+});
+
+test('shiftDate clamps month ends and keeps the time', () => {
+  assert.equal(shiftDate('2027-01-31', 1, 'month'), '2027-02-28');
+  assert.equal(shiftDate('2028-02-29', 1, 'year'), '2029-02-28');
+  assert.equal(shiftDate('2026-12-30T09:00', 1, 'week'), '2027-01-06T09:00');
+});
+
+test('untouched tasks go dormant, and review raises only a capped few', () => {
+  const { ctx, advance } = setup();
+  capture(ctx, {
+    text: 'brain dump',
+    items: [
+      ...Array.from({ length: 6 }, (_, i) => ({ kind: 'task' as const, body: `Someday thing ${i}` })),
+      { kind: 'task', body: 'Flagged thing', flagged: true },
+      { kind: 'task', body: 'Dated thing', due: '2027-03-01' },
+      { kind: 'note', body: 'Notes never go dormant' },
+    ],
+  });
+  advance(40);
+
+  const found = find(ctx, { kind: 'task' });
+  assert.deepEqual(found.items.map((i: any) => i.body).sort(), ['Dated thing', 'Flagged thing']);
+  assert.equal(found.hidden.dormant, 6);
+  assert.equal(find(ctx, { kind: 'task', include_hidden: true }).items.length, 8);
+
+  const digest = review(ctx);
+  assert.equal(digest.dormant.count, 6);
+  assert.equal(digest.dormant.ask.length, 3);
+
+  // Affirming one brings it back; dropping one removes it for good.
+  update(ctx, { id: digest.dormant.ask[0].id });
+  update(ctx, { id: digest.dormant.ask[1].id, state: 'dropped', resolution: 'No longer relevant' });
+  assert.equal(find(ctx, { kind: 'task' }).items.length, 3);
+  assert.equal(review(ctx).dormant.count, 4);
+});
+
+test('an overdue task stays visible until it has been overdue for the dormancy period', () => {
+  const { ctx, advance } = setup();
+  capture(ctx, { text: 'x', items: [{ kind: 'task', body: 'File the form', due: '2027-02-01' }] });
+  advance(55); // 2027-02-06: created long ago, but only just overdue
+  assert.equal(review(ctx).overdue.length, 1);
+  advance(40);
+  assert.equal(review(ctx).overdue, undefined);
+  assert.equal(review(ctx).dormant.count, 1);
+});
+
+test('review groups what is overdue, coming up, waited on and unfiled', () => {
+  const { ctx } = setup();
+  capture(ctx, {
+    text: 'x',
+    items: [
+      { kind: 'task', body: 'Overdue', due: '2026-12-10', topics: ['A'] },
+      { kind: 'task', body: 'Soon', due: '2026-12-15', topics: ['A'] },
+      { kind: 'task', body: 'Far', due: '2027-06-01', topics: ['A'] },
+      { kind: 'event', body: 'Board meeting', at: '2026-12-17T19:00', topics: ['A'] },
+      { kind: 'task', body: 'Waiting', waiting_on: 'Rollie', topics: ['A'] },
+      { kind: 'note', body: 'Loose thought' },
+      { kind: 'task', body: 'Later', not_before: '2027-01-15', topics: ['A'] },
+    ],
+  });
+  const digest = review(ctx);
+  assert.deepEqual(digest.overdue.map((i: any) => i.body), ['Overdue']);
+  assert.deepEqual(digest.due_soon.map((i: any) => i.body), ['Soon']);
+  assert.deepEqual(digest.events.map((i: any) => i.body), ['Board meeting']);
+  assert.deepEqual(digest.waiting.map((i: any) => i.body), ['Waiting']);
+  assert.deepEqual(digest.unfiled.map((i: any) => i.body), ['Loose thought']);
+  assert.equal(find(ctx, { topic: 'A' }).hidden.deferred, 1);
+});
+
+test('private items are invisible to other people in the space', () => {
+  const { ctx } = setup();
+  capture(ctx, {
+    text: 'x',
+    items: [
+      { kind: 'task', body: 'Buy Sam a gift', private: true, topics: ['Gifts'] },
+      { kind: 'note', body: 'Sam likes ceramics', people: ['Sam'], topics: ['Gifts'] },
+    ],
+  });
+  const sam = view(ctx).people.find((p: any) => p.name === 'Sam');
+  const asSam = { ...ctx, actor: sam.id };
+
+  assert.equal(find(ctx, {}).items.length, 2);
+  assert.deepEqual(find(asSam, {}).items.map((i: any) => i.body), ['Sam likes ceramics']);
+  const page = view(asSam, { ref: 'Gifts' });
+  assert.equal(page.tasks, undefined);
+  assert.equal(page.history.filter((h: any) => /Buy Sam/.test(h.summary)).length, 0);
+  assert.equal(view(asSam).topics[0].active_items, 1);
+});
+
+test('update edits, relinks and records history; topics can be renamed but not collide', () => {
+  const { ctx } = setup();
+  const { items } = capture(ctx, { text: 'x', items: [{ kind: 'note', body: 'Insurance renews in March', topics: ['Car'] }] });
+  const result = update(ctx, {
+    id: items[0].id,
+    kind: 'task',
+    body: 'Renew car insurance',
+    due: '2027-03-01',
+    fields: { insurer: 'Aviva', premium: 1800 },
+    add_topics: ['Money'],
+    remove_topics: ['Car'],
+    owner: 'David',
+  });
+  assert.equal(result.item.kind, 'task');
+  assert.deepEqual(result.item.topics, ['Money']);
+  assert.deepEqual(result.item.fields, { insurer: 'Aviva', premium: 1800 });
+  assert.equal(update(ctx, { id: items[0].id, fields: { premium: null } }).item.fields.premium, undefined);
+
+  const money = view(ctx).topics.find((t: any) => t.name === 'Money');
+  assert.throws(() => update(ctx, { id: money.id, name: 'car' }), /already exists/);
+  assert.equal(update(ctx, { id: money.id, name: 'Finances', kind: 'area' }).topic.name, 'Finances');
+  assert.equal(view(ctx, { ref: 'Finances' }).tasks.length, 1);
+});
+
+test('view of a person shows what they own and what is waiting on them', () => {
+  const { ctx } = setup();
+  capture(ctx, {
+    text: 'x',
+    items: [
+      { kind: 'task', body: 'Send the invoice', owner: 'Jordan' },
+      { kind: 'task', body: 'Sign off on the budget', waiting_on: 'Jordan' },
+      { kind: 'note', body: 'Prefers email', people: ['Jordan'] },
+    ],
+  });
+  const page = view(ctx, { ref: 'Jordan' });
+  assert.equal(page.owns.length, 1);
+  assert.equal(page.waiting_on_them.length, 1);
+  assert.equal(page.about.length, 1);
+});
