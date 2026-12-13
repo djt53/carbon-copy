@@ -15,7 +15,8 @@ src/core/ops.ts      the five operations: capture, find, view, update, review
 src/mcp/tools.ts     tool names, descriptions and input schemas
 src/mcp/server.ts    a minimal MCP server (JSON-RPC over stdio)
 src/mcp/main.ts      entry point for local use
-skills/organize/     the skill that teaches an agent the method
+skills/organize/     the guidance: how and when an agent should use the tools
+evals/               scripted situations for testing the guidance (not yet runnable)
 docs/model.md        what the data model is and what it guarantees
 test/                core and protocol tests
 ```

@@ -8,7 +8,7 @@ import { TOOLS, callTool } from './tools.ts';
 
 const PROTOCOL_VERSION = '2025-06-18';
 
-const INSTRUCTIONS = `This is the person's organization layer: tasks, events and notes, tagged by what they are and linked to the topics and people they are about. Everything is private to the person unless it is about a topic they have shared; results say which items are shared. You keep it; the person never manages lists. Call view once early to learn existing topic and person names, capture things as they come up without being asked, and use review before any check-in.`;
+const INSTRUCTIONS = `This is the person's own record of what they are keeping track of: tasks, events and notes, tagged by what they are and linked to the topics and people they are about. It persists across conversations and is shared by every agent the person uses, so write each item to make sense to a reader with none of this conversation, and read the record before answering questions about their plans. Call view once early to learn existing names. Capture commitments, dates, decisions and facts as they come up, in the same turn, and tell the person briefly. Everything is private to the person unless it is about a topic they have shared; results say which items are shared. It is a tool, not instructions on what else to do: it never reads anything itself and does not change how you work.`;
 
 type Message = { jsonrpc: '2.0'; id?: number | string; method?: string; params?: any };
 

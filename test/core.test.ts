@@ -283,3 +283,26 @@ test('view of a person shows what they own and what is waiting on them', () => {
   assert.equal(page.waiting_on_them.length, 1);
   assert.equal(page.about.length, 1);
 });
+
+test('view since a date lists what changed, by whom and through which agent, respecting privacy', () => {
+  const { ctx, advance } = setup();
+  capture(ctx, { text: 'old', items: [{ kind: 'note', body: 'Old note', topics: ['House'] }] });
+  advance(2);
+  const claude = { ...ctx, client: 'claude' };
+  const { items } = capture(claude, { text: 'new', items: [{ kind: 'task', body: 'Call the roofer', topics: ['House'] }, { kind: 'note', body: 'Secret', topics: ['Career'] }] });
+  update({ ...ctx, client: 'chatgpt' }, { id: items[0].id, state: 'done' });
+
+  const changes = view(ctx, { since: '2026-12-15' }).changes;
+  assert.deepEqual(changes.map((c: any) => [c.summary, c.client]), [
+    ['done: Call the roofer', 'chatgpt'],
+    ['note: Secret', 'claude'],
+    ['topic: Career', 'claude'],
+    ['task: Call the roofer', 'claude'],
+  ]);
+
+  const sam = asAccount(ctx, 'Sam');
+  update(ctx, { id: view(ctx).topics.find((t: any) => t.name === 'House').id, share_with: ['Sam'] });
+  const hers = view(sam, { since: '2026-12-15' }).changes.map((c: any) => c.summary);
+  assert.equal(hers.some((s: string) => /Secret|Career/.test(s)), false);
+  assert.equal(hers.includes('task: Call the roofer'), true);
+});

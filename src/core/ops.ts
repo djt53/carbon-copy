@@ -539,7 +539,7 @@ function updateItem(ctx: Ctx, input: UpdateInput): Row {
     relinked.push(rel);
   }
 
-  const what = [...new Set([...changed, ...relinked])];
+  const what = [...new Set([...changed, ...relinked])].filter((key) => key !== 'state' && key !== 'closed_at');
   const action = changed.includes('state') ? set.state : what.length ? 'updated' : 'affirmed';
   const previous = Object.fromEntries(changed.map((key) => [key, before[key]]));
   logChange(ctx, input.id, action, `${action}${what.length ? ` (${what.join(', ')})` : ''}: ${set.body ?? before.body}`, previous);
@@ -731,13 +731,32 @@ function history(ctx: Ctx, where: string, args: any[], limit = 15): Row[] {
 // The page as a view. With no ref: everything the account can see at a
 // glance. With a topic or person (name or id): everything that refers to it,
 // computed on demand.
-export function view(ctx: Ctx, input: { ref?: string } = {}): Row {
+export function view(ctx: Ctx, input: { ref?: string; since?: string } = {}): Row {
+  if (input.since) return recent(ctx, dateOrNull(input.since, 'since')!);
   if (!input.ref) return overview(ctx);
   const topic = findTopic(ctx, input.ref);
   if (topic) return topicView(ctx, topic);
   const person = findPerson(ctx, input.ref);
   if (person) return personView(ctx, person);
   throw new InputError(`Nothing named "${input.ref}". Call view with no ref to see what exists.`);
+}
+
+// Everything that changed since a date, newest first: the answer to "what
+// did you save today?" Covers every agent that wrote to the record, not just
+// the one asking.
+function recent(ctx: Ctx, since: string): Row {
+  const rows = ctx.db
+    .prepare(
+      `SELECT c.at, c.target_id AS id, c.summary, c.client, a.name AS by
+         FROM change c JOIN account a ON a.id = c.account_id
+        WHERE c.at >= ?
+          AND (EXISTS (SELECT 1 FROM item i WHERE i.id = c.target_id AND ${VISIBLE})
+               OR c.target_id IN (SELECT value FROM json_each(?))
+               OR EXISTS (SELECT 1 FROM person p WHERE p.id = c.target_id AND p.owner_id = ?))
+        ORDER BY c.at DESC, c.rowid DESC LIMIT 100`,
+    )
+    .all(since, ...vis(ctx), visibleTopics(ctx), ctx.account) as Row[];
+  return { since, changes: rows.map((r) => ({ ...r })) };
 }
 
 function overview(ctx: Ctx): Row {

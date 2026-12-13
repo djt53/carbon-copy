@@ -49,7 +49,7 @@ export const TOOLS = [
   {
     name: 'capture',
     description:
-      'Record something the person said or that you observed, plus the tasks, events and notes in it (decisions, questions and bookmarks are notes with a tag). Use this whenever something worth keeping comes up; the person should never have to ask for it or say where it goes. Topics and people are created by naming them. Safe to retry with the same key.',
+      'Save something worth keeping to the person\'s record: the words as said or seen, plus the tasks, events and notes in them. Use it when a commitment, date, decision, fact about their life or open question comes up, whether the person said it or you found it while doing something for them. The test: would they be annoyed to have to say it again? Write each item so it makes sense to a different agent with none of this conversation: full names, real dates. Do it in the same turn and tell the person briefly. Naming a topic or person that does not exist creates it, so reuse the names view returns. Not for your own working notes, and never for passwords or card numbers. Safe to retry with the same key.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -80,7 +80,7 @@ export const TOOLS = [
   {
     name: 'find',
     description:
-      'Search items. Returns active ones by default and leaves out dormant tasks (untouched for 30 days) and deferred ones, reporting how many it left out.',
+      'Search items. Use it to answer a specific question from the record instead of from memory of the conversation, and before capturing something that may already be there. Returns active items by default and leaves out dormant tasks (untouched for 30 days) and deferred ones, reporting how many it left out.',
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -106,11 +106,14 @@ export const TOOLS = [
   {
     name: 'view',
     description:
-      'With no ref: every topic, person and tag the person can see, with activity counts and who each topic is shared with. Call this first in a conversation so you reuse existing names. With a topic or person name: everything that refers to it, its open items by kind, what closed recently and its history.',
+      'Look at the record. With no arguments: every topic, person and tag the person can see, with activity counts and who each topic is shared with; call this once early so you reuse existing names. With ref (a topic or person): everything that refers to it, open items by kind, what closed recently and its history. With since (a date): everything that changed since then, by whom and through which agent, which answers "what did you save today?"',
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
-      properties: { ref: { type: 'string', description: 'Topic or person, by name or id.' } },
+      properties: {
+        ref: { type: 'string', description: 'Topic or person, by name or id.' },
+        since: { ...date, description: 'List what changed on or after this date instead.' },
+      },
     },
     run: view,
   },
@@ -149,7 +152,7 @@ export const TOOLS = [
   {
     name: 'review',
     description:
-      'The digest to read before a check-in: overdue, due soon, upcoming events, who is being waited on, unfiled items, and a small capped set of dormant tasks to raise with the person (keep, reschedule or drop). Raise only those; do not ask about the rest.',
+      'What needs attention: overdue, due soon, upcoming events, who is being waited on, unfiled items, and a small capped set of dormant tasks worth a quick keep, move or drop. Use it when the person asks what is on their plate, and before any briefing or check-in you do. Raise only the dormant tasks it returns; leave the rest alone.',
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
