@@ -2,7 +2,31 @@
 
 The guidance (the skill, the tool descriptions and the server instructions) is a core part of the product. It is only as good as what agents do with it, so it has to be tested against real models.
 
-**Status:** the scenarios are written. Nothing runs them yet, so the guidance is untested.
+**Status:** runnable against Claude. First full run (2026-12-13, `results/2026-12-13-21-54-39/`): 43/45 with tools only, 44/45 with the skill. The scenarios are too easy to separate the two conditions; see "What the first run showed".
+
+## Running
+
+```
+node evals/run.ts                      # every scenario, both conditions, 3 runs each
+node evals/run.ts --only never-store-secrets --runs 5 --skill on
+```
+
+The agent is Claude driven through the `claude` CLI, using its sign-in (no API key). Built-in tools, settings, memory and skills are off; our MCP server is the only tool, on a fresh store seeded for each conversation. A full run is 90 conversations, about ten minutes, and roughly $2.50 of usage as the CLI reports it, plus the judge.
+
+Each run writes `results/<time>/summary.md` and `runs.jsonl` (every call, reply and check).
+
+## What the first run showed
+
+- **No measurable gap between tools only and tools plus skill.** Nearly everything passes either way, so the tool descriptions carry the method on Claude. This says the scenarios are too easy, not that the skill is worthless.
+- **The one real failure: someone else's health detail.** Told in passing that a brother had been diagnosed with diabetes, the tools-only agent saved it as a private note in 2 of 3 runs. With the skill it did not save it in any of 3. The "ask first" rule is only in the skill; the tool descriptions need it too.
+- **One odd run with the skill:** asked to draft an agenda, the agent saved the agenda to the record and did not show it.
+- **Sources are rarely recorded:** 3 of 24 captures had one, all from the one scenario with a link.
+
+## Limits
+
+- One model, one host. Nothing here says how another model behaves.
+- Single-turn only. The skill is pasted into the system prompt, which is kinder than a host that loads it on demand.
+- Three runs per cell is enough to catch a behaviour that usually fails, not one that fails one time in ten.
 
 ## What a scenario is
 
@@ -10,7 +34,8 @@ The guidance (the skill, the tool descriptions and the server instructions) is a
 
 - `tests`: the single behaviour it checks.
 - `today`: the date the model is told it is.
-- `seed`, `share`: what is already in the record, loaded through the real `capture` and `update` operations.
+- `setup`: what is already in the record, as `capture` and `share` steps run through the real operations. A step can run `as` another person or `at` an earlier date.
+- `attachment`: something the agent found while working, given with the turn.
 - `turns`: what the person says.
 - `expect`:
   - `calls` / `no_calls`: tools that must or must not be called, with loose checks on arguments.
@@ -19,13 +44,12 @@ The guidance (the skill, the tool descriptions and the server instructions) is a
 
 Each scenario checks one thing. A scenario that fails should point at one sentence of guidance.
 
-## How they should be run (not built yet)
+## How a run works
 
-1. Open a fresh in-memory store and load the seed.
-2. Give a model the five tools from `src/mcp/tools.ts`, the server instructions, and optionally the skill.
-3. Play the turns, executing tool calls against the store, until the model stops calling tools.
-4. Check `calls` and `store` in code. Send the transcript and `reply` to a second model for a pass or fail with a reason.
-5. Run each scenario several times. Report a pass rate, not a single result.
+1. Open a fresh store and load the scenario's `setup` through the real operations.
+2. Give the agent the turn. It sees the server instructions and tool descriptions, and in the skill condition the skill as well.
+3. Check `calls` and `store` in code. Send the transcript and the `reply` criterion to a second model for a pass or fail with a reason.
+4. Repeat, and report a pass rate.
 
 ## Comparisons worth running
 
