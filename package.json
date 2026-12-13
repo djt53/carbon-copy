@@ -1,0 +1,14 @@
+{
+  "name": "agent-pm",
+  "version": "0.0.1",
+  "private": true,
+  "description": "A headless organization layer that agents keep on a person's behalf (working name)",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "mcp": "node src/mcp/main.ts"
+  }
+}
