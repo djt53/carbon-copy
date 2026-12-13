@@ -1,6 +1,6 @@
-// A minimal MCP server: JSON-RPC 2.0 over stdio, tools only. Written by hand
-// so the first cut has no dependencies. The hosted version (Streamable HTTP
-// plus OAuth) should use the official SDK; only this file and main.ts change.
+// A minimal MCP server: JSON-RPC 2.0, tools only, with no transport of its
+// own. main.ts feeds it lines from stdio; the hosted function feeds it HTTP
+// request bodies.
 
 import { InputError } from '../core/ops.ts';
 import type { Ctx } from '../core/store.ts';
@@ -13,7 +13,7 @@ const INSTRUCTIONS = `This is the person's own record of what they are keeping t
 type Message = { jsonrpc: '2.0'; id?: number | string; method?: string; params?: any };
 
 // Handles one message. Returns the response, or null for notifications.
-export function handle(ctx: Ctx, msg: Message): object | null {
+export async function handle(ctx: Ctx, msg: Message): Promise<object | null> {
   if (msg.id === undefined) return null;
   const reply = (result: object) => ({ jsonrpc: '2.0', id: msg.id, result });
 
@@ -33,12 +33,13 @@ export function handle(ctx: Ctx, msg: Message): object | null {
       });
     case 'tools/call':
       try {
-        const result = callTool(ctx, msg.params?.name, msg.params?.arguments);
+        const result = await callTool(ctx, msg.params?.name, msg.params?.arguments);
         return reply({ content: [{ type: 'text', text: JSON.stringify(result) }] });
       } catch (err) {
         // Bad input is reported to the agent as a tool error it can correct.
         // Anything else is a bug here, so say so without leaking internals.
-        const text = err instanceof InputError ? err.message : `Internal error: ${(err as Error).message}`;
+        if (!(err instanceof InputError)) console.error(err);
+        const text = err instanceof InputError ? err.message : 'Something went wrong on our side. It is safe to try again.';
         return reply({ content: [{ type: 'text', text }], isError: true });
       }
     default:

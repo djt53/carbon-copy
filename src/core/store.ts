@@ -1,90 +1,93 @@
-import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { DDL, SCHEMA_VERSION } from './schema.ts';
+import type { Db, Row } from './db.ts';
 
 // Everything an operation needs to know about who is calling.
 export type Ctx = {
-  db: DatabaseSync;
+  db: Db;
   account: string; // id of the account the agent acts for
   timezone: string;
   client: string; // which agent made the call: "claude", "chatgpt", ...
   now: () => Date;
+  // True when accounts come from sign-in. Sharing then goes by email address
+  // instead of creating an account on the spot.
+  hosted: boolean;
 };
 
-export type ContextOptions = {
-  path: string;
-  account?: string;
-  timezone?: string;
-  client?: string;
-  now?: () => Date;
-};
+export type ContextOptions = { account?: string; timezone?: string; client?: string; now?: () => Date };
+
+export type SignedIn = { authId: string; email?: string; name?: string; timezone?: string; client?: string; now?: () => Date };
 
 export function newId(prefix: string): string {
   return `${prefix}_${randomBytes(8).toString('hex')}`;
 }
 
-export function openDb(path: string): DatabaseSync {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
-  db.exec('PRAGMA foreign_keys = ON');
-  if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
-  const { user_version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (user_version === 0) {
-    db.exec(DDL);
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-  } else if (user_version !== SCHEMA_VERSION) {
-    throw new Error(`Store is schema version ${user_version}; this build expects ${SCHEMA_VERSION}`);
-  }
-  return db;
-}
+const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-// Finds an account by name, creating it (and the person row that stands for
-// the account holder in their own record) on first use. In the hosted
-// product accounts come from sign-in; this is the local stand-in.
-export function ensureAccount(db: DatabaseSync, name: string, stamp: string, timezone?: string): { id: string; timezone: string } {
-  const existing = db.prepare('SELECT id, timezone FROM account WHERE name = ? COLLATE NOCASE').get(name) as
-    | { id: string; timezone: string }
-    | undefined;
-  if (existing) return existing;
-  const account = { id: newId('ac'), timezone: timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone };
-  db.prepare('INSERT INTO account (id, name, timezone, created_at) VALUES (?, ?, ?, ?)').run(account.id, name, account.timezone, stamp);
-  db.prepare('INSERT INTO person (id, owner_id, name, account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+async function createAccount(db: Db, fields: { name: string; timezone: string; authId?: string; email?: string }, stamp: string): Promise<Row> {
+  const account = { id: newId('ac'), name: fields.name, timezone: fields.timezone };
+  await db.all('INSERT INTO account (id, name, timezone, auth_id, email, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
+    account.id,
+    fields.name,
+    fields.timezone,
+    fields.authId ?? null,
+    fields.email ?? null,
+    stamp,
+  ]);
+  // The person row that stands for the account holder in their own record.
+  await db.all('INSERT INTO person (id, owner_id, name, account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [
     newId('pe'),
     account.id,
-    name,
+    fields.name,
     account.id,
     stamp,
     stamp,
-  );
+  ]);
   return account;
 }
 
-// Opens the store as one account, so there is no setup step.
-export function openContext(opts: ContextOptions): Ctx {
-  const db = openDb(opts.path);
-  const now = opts.now ?? (() => new Date());
-  const account = ensureAccount(db, opts.account ?? 'Owner', now().toISOString(), opts.timezone);
-  return { db, account: account.id, timezone: account.timezone, client: opts.client ?? 'unknown', now };
+// Finds a local account by name, creating it on first use. Only for stores
+// with no sign-in: one machine, one trusted user.
+export async function ensureAccount(db: Db, name: string, stamp: string, timezone?: string): Promise<Row> {
+  const [existing] = await db.all('SELECT id, timezone FROM account WHERE auth_id IS NULL AND lower(name) = lower(?) ORDER BY created_at LIMIT 1', [name]);
+  return existing ?? createAccount(db, { name, timezone: timezone ?? localZone() }, stamp);
 }
 
-// The same store seen as a different account.
-export function asAccount(ctx: Ctx, name: string): Ctx {
-  const account = ensureAccount(ctx.db, name, ctx.now().toISOString(), ctx.timezone);
+// Opens a local store as one account, so there is no setup step.
+export async function openContext(db: Db, opts: ContextOptions = {}): Promise<Ctx> {
+  const now = opts.now ?? (() => new Date());
+  const account = await ensureAccount(db, opts.account ?? 'Owner', now().toISOString(), opts.timezone);
+  return { db, account: account.id, timezone: account.timezone, client: opts.client ?? 'unknown', now, hosted: false };
+}
+
+// The context for someone who signed in. Their account is created the first
+// time any of their agents calls, and follows later changes to their name,
+// email or timezone.
+export async function signedIn(db: Db, who: SignedIn): Promise<Ctx> {
+  const now = who.now ?? (() => new Date());
+  const name = who.name?.trim() || who.email?.split('@')[0] || 'Me';
+  let [account] = await db.all('SELECT id, name, timezone, email FROM account WHERE auth_id = ?', [who.authId]);
+  if (!account) {
+    account = await db.tx((tx) => createAccount(tx, { name, timezone: who.timezone ?? 'UTC', authId: who.authId, email: who.email }, now().toISOString()));
+  } else {
+    const timezone = who.timezone ?? account.timezone;
+    const email = who.email ?? account.email;
+    if (timezone !== account.timezone || email !== account.email) {
+      await db.all('UPDATE account SET timezone = ?, email = ? WHERE id = ?', [timezone, email, account.id]);
+      account.timezone = timezone;
+    }
+  }
+  return { db, account: account.id, timezone: account.timezone, client: who.client ?? 'unknown', now, hosted: true };
+}
+
+// The same local store seen as a different account.
+export async function asAccount(ctx: Ctx, name: string): Promise<Ctx> {
+  const account = await ensureAccount(ctx.db, name, ctx.now().toISOString(), ctx.timezone);
   return { ...ctx, account: account.id, timezone: account.timezone };
 }
 
-export function tx<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec('BEGIN');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+// Runs fn in one transaction, with a context bound to it.
+export function inTx<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promise<T> {
+  return ctx.db.tx((db) => fn({ ...ctx, db }));
 }
 
 // Today's date (YYYY-MM-DD) in the account's timezone.

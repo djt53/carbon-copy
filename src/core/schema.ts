@@ -2,8 +2,10 @@
 // the change log. Every record is owned by one account and private to it
 // unless it is about a topic that has been shared. Everything an agent shows a person is a query over these tables;
 // no list, inbox or log is stored. See docs/model.md.
-
-export const SCHEMA_VERSION = 2;
+//
+// Postgres. Timestamps and dates are ISO strings in TEXT columns so that a
+// date ("2027-01-31") and a datetime keep exactly what the agent wrote.
+// Every statement is safe to run again.
 
 export const ITEM_KINDS = ['task', 'event', 'note'] as const;
 export const ITEM_STATES = ['active', 'done', 'dropped'] as const;
@@ -14,16 +16,20 @@ export const RELATIONS = ['about', 'owner', 'waiting_on', 'blocks', 'part_of', '
 const list = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
 export const DDL = `
--- Someone who signs in. Their record is everything they own.
-CREATE TABLE account (
+-- Someone who signs in. Their record is everything they own. auth_id and
+-- email are set when the account comes from sign-in; local accounts have
+-- neither and are found by name.
+CREATE TABLE IF NOT EXISTS account (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
   timezone   TEXT NOT NULL DEFAULT 'UTC',
+  auth_id    TEXT UNIQUE,
+  email      TEXT,
   created_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX account_name ON account(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS account_email ON account(lower(email));
 
-CREATE TABLE person (
+CREATE TABLE IF NOT EXISTS person (
   id         TEXT PRIMARY KEY,
   owner_id   TEXT NOT NULL REFERENCES account(id),
   name       TEXT NOT NULL,
@@ -33,10 +39,10 @@ CREATE TABLE person (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX person_name ON person(owner_id, name COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS person_name ON person(owner_id, lower(name));
 
 -- Immutable: rows are inserted and never updated.
-CREATE TABLE entry (
+CREATE TABLE IF NOT EXISTS entry (
   id       TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES account(id),
   at       TEXT NOT NULL,
@@ -45,9 +51,9 @@ CREATE TABLE entry (
   source   TEXT,
   idem_key TEXT
 );
-CREATE UNIQUE INDEX entry_key ON entry(owner_id, idem_key) WHERE idem_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entry_key ON entry(owner_id, idem_key) WHERE idem_key IS NOT NULL;
 
-CREATE TABLE topic (
+CREATE TABLE IF NOT EXISTS topic (
   id         TEXT PRIMARY KEY,
   owner_id   TEXT NOT NULL REFERENCES account(id),
   name       TEXT NOT NULL,
@@ -57,18 +63,19 @@ CREATE TABLE topic (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX topic_name ON topic(owner_id, name COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS topic_name ON topic(owner_id, lower(name));
 
-CREATE TABLE item (
+CREATE TABLE IF NOT EXISTS item (
   id          TEXT PRIMARY KEY,
+  seq         BIGINT GENERATED ALWAYS AS IDENTITY, -- insertion order
   owner_id    TEXT NOT NULL REFERENCES account(id),
   kind        TEXT NOT NULL CHECK (kind IN (${list(ITEM_KINDS)})),
   body        TEXT NOT NULL,
   detail      TEXT,
   state       TEXT NOT NULL DEFAULT 'active' CHECK (state IN (${list(ITEM_STATES)})),
   resolution  TEXT,
-  tags        TEXT,
-  fields      TEXT,
+  tags        TEXT, -- JSON array
+  fields      TEXT, -- JSON object
   ref         TEXT,
   due         TEXT,
   not_before  TEXT,
@@ -82,12 +89,13 @@ CREATE TABLE item (
   updated_at  TEXT NOT NULL,
   closed_at   TEXT
 );
-CREATE INDEX item_state ON item(owner_id, state, kind);
-CREATE INDEX item_due ON item(owner_id, due);
+CREATE INDEX IF NOT EXISTS item_state ON item(owner_id, state, kind);
+CREATE INDEX IF NOT EXISTS item_due ON item(owner_id, due);
+CREATE INDEX IF NOT EXISTS item_entry ON item(entry_id);
 
 -- from_id and to_id are ids of any record; the id prefix gives the type.
 -- A retracted relation keeps its row and gets ended_at, so history survives.
-CREATE TABLE relation (
+CREATE TABLE IF NOT EXISTS relation (
   id         TEXT PRIMARY KEY,
   owner_id   TEXT NOT NULL REFERENCES account(id),
   from_id    TEXT NOT NULL,
@@ -98,12 +106,12 @@ CREATE TABLE relation (
   created_at TEXT NOT NULL,
   ended_at   TEXT
 );
-CREATE UNIQUE INDEX relation_live ON relation(from_id, rel, to_id) WHERE ended_at IS NULL;
-CREATE INDEX relation_to ON relation(to_id, rel);
+CREATE UNIQUE INDEX IF NOT EXISTS relation_live ON relation(from_id, rel, to_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS relation_to ON relation(to_id, rel);
 
 -- Sharing is a topic at a time. A share gives an account everything about the
 -- topic and about anything nested under it, except items marked private.
-CREATE TABLE share (
+CREATE TABLE IF NOT EXISTS share (
   id         TEXT PRIMARY KEY,
   topic_id   TEXT NOT NULL REFERENCES topic(id),
   account_id TEXT NOT NULL REFERENCES account(id),
@@ -111,20 +119,28 @@ CREATE TABLE share (
   created_at TEXT NOT NULL,
   ended_at   TEXT
 );
-CREATE UNIQUE INDEX share_live ON share(topic_id, account_id) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS share_live ON share(topic_id, account_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS share_account ON share(account_id);
 
 -- Written as a side effect of every write. Work logs and "last touched" are
 -- views over this table.
-CREATE TABLE change (
-  id        TEXT PRIMARY KEY,
-  at        TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS change (
+  id         TEXT PRIMARY KEY,
+  seq        BIGINT GENERATED ALWAYS AS IDENTITY,
+  at         TEXT NOT NULL,
   account_id TEXT NOT NULL REFERENCES account(id),
-  client    TEXT NOT NULL,
-  target_id TEXT NOT NULL,
-  action    TEXT NOT NULL,
-  summary   TEXT NOT NULL,
-  data      TEXT
+  client     TEXT NOT NULL,
+  target_id  TEXT NOT NULL,
+  action     TEXT NOT NULL,
+  summary    TEXT NOT NULL,
+  data       TEXT
 );
-CREATE INDEX change_target ON change(target_id);
-CREATE INDEX change_at ON change(at);
+CREATE INDEX IF NOT EXISTS change_target ON change(target_id);
+CREATE INDEX IF NOT EXISTS change_at ON change(at);
 `;
+
+// For the hosted database: nothing reaches these tables through Supabase's
+// Data API. The MCP function connects directly and checks visibility itself.
+export const LOCKDOWN = ['account', 'person', 'entry', 'topic', 'item', 'relation', 'share', 'change']
+  .map((t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY; REVOKE ALL ON ${t} FROM anon, authenticated;`)
+  .join('\n');

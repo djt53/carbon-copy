@@ -2,7 +2,7 @@
 // descriptions have to carry the method on their own, because a host may load
 // the tools without the skill.
 
-import { capture, find, review, update, view } from '../core/ops.ts';
+import { capture, find, review, update, view, InputError } from '../core/ops.ts';
 import type { Ctx } from '../core/store.ts';
 
 const date = { type: 'string', description: 'ISO date (2027-01-31) or datetime (2027-01-31T09:00)' };
@@ -166,8 +166,8 @@ export const TOOLS = [
   },
 ] as const;
 
-export function callTool(ctx: Ctx, name: string, args: unknown): unknown {
+export async function callTool(ctx: Ctx, name: string, args: unknown): Promise<unknown> {
   const tool = TOOLS.find((t) => t.name === name);
-  if (!tool) throw new Error(`Unknown tool: ${name}`);
-  return (tool.run as (ctx: Ctx, input: any) => unknown)(ctx, args ?? {});
+  if (!tool) throw new InputError(`Unknown tool: ${name}`);
+  return (tool.run as (ctx: Ctx, input: any) => Promise<unknown>)(ctx, args ?? {});
 }
