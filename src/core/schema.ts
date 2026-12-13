@@ -4,7 +4,7 @@
 
 export const SCHEMA_VERSION = 1;
 
-export const ITEM_KINDS = ['task', 'event', 'note', 'decision', 'question'] as const;
+export const ITEM_KINDS = ['task', 'event', 'note'] as const;
 export const ITEM_STATES = ['active', 'done', 'dropped'] as const;
 export const TOPIC_KINDS = ['project', 'area', 'reference'] as const;
 export const TOPIC_STATES = ['active', 'paused', 'done', 'dropped'] as const;
@@ -65,6 +65,7 @@ CREATE TABLE item (
   detail      TEXT,
   state       TEXT NOT NULL DEFAULT 'active' CHECK (state IN (${list(ITEM_STATES)})),
   resolution  TEXT,
+  tags        TEXT,
   fields      TEXT,
   ref         TEXT,
   due         TEXT,

@@ -1,6 +1,6 @@
 # agent-pm (working name)
 
-A headless organization layer that agents keep on a person's behalf: tasks, events, notes, decisions and open questions, linked to the topics and people they are about. It is meant for one person, a household or a team of up to five, and to be used through Claude, ChatGPT and other personal agents rather than through an app of its own.
+A headless organization layer that agents keep on a person's behalf: tasks, events and notes, tagged by what they are (a decision, a question, a bookmark) and linked to the topics and people they are about. It is meant for one person, a household or a team of up to five, and to be used through Claude, ChatGPT and other personal agents rather than through an app of its own.
 
 **Status:** first cut, local only. Nothing is hosted, published or connected to any account.
 

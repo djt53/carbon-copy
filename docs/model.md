@@ -11,14 +11,15 @@ This file describes what the code does.
 | space | `sp_` | yes | The sharing boundary. Every other record belongs to one. Holds the timezone used to work out "today". |
 | person | `pe_` | yes | Anyone who matters. `is_member` marks people who share the space. |
 | entry | `en_` | **no** | What was said or observed, by whom, through which agent, from what source. |
-| item | `it_` | yes | A task, event, note, decision or question. |
+| item | `it_` | yes | A task, event or note. |
 | topic | `tp_` | yes | A project, area or reference that items are about. |
 | relation | `re_` | ended, not deleted | A typed link between two records. |
 | change | `ch_` | **no** | One row per write. The audit trail and the source of every history view. |
 
 ## Item
 
-- `kind`: `task`, `event`, `note`, `decision`, `question`. Can be changed later.
+- `kind`: `task`, `event`, `note`. Can be changed later. Kind is about lifecycle: something to act on, something at a time, something to keep.
+- `tags`: lowercase labels saying what the item is: `decision`, `question`, `bookmark`, `idea`, or anything else. A tag has no record of its own; a topic does. A question is a note tagged `question` that becomes `done` with the answer in `resolution`.
 - `state`: `active`, `done`, `dropped`. One lifecycle for every kind; `resolution` holds the outcome in words.
 - Time fields: `due` (do by), `not_before` (hide until), `at` (when an event happens), `repeat` (`every N day|week|month|year`), `affirmed_at` (last time anyone touched or confirmed it).
 - `flagged`: the person said it matters. Agents are told never to set it themselves; the server cannot enforce that.

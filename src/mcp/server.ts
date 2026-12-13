@@ -8,7 +8,7 @@ import { TOOLS, callTool } from './tools.ts';
 
 const PROTOCOL_VERSION = '2025-06-18';
 
-const INSTRUCTIONS = `This is the person's organization layer: tasks, events, notes, decisions and questions, linked to the topics and people they are about. You keep it; the person never manages lists. Call view once early to learn existing topic and person names, capture things as they come up without being asked, and use review before any check-in.`;
+const INSTRUCTIONS = `This is the person's organization layer: tasks, events and notes, tagged by what they are and linked to the topics and people they are about. You keep it; the person never manages lists. Call view once early to learn existing topic and person names, capture things as they come up without being asked, and use review before any check-in.`;
 
 type Message = { jsonrpc: '2.0'; id?: number | string; method?: string; params?: any };
 

@@ -11,9 +11,13 @@ const names = { type: 'array', items: { type: 'string' } };
 const itemProperties = {
   kind: {
     type: 'string',
-    enum: ['task', 'event', 'note', 'decision', 'question'],
+    enum: ['task', 'event', 'note'],
+    description: 'task = something to act on; event = happens at a time; note = anything worth keeping. Default note.',
+  },
+  tags: {
+    ...names,
     description:
-      'task = something to act on; event = happens at a time; note = worth remembering; decision = a choice made, with the reasoning in detail; question = unresolved. Default note.',
+      'What this is, as opposed to what it is about. Use these when they fit: decision (a choice made; put the reasoning in detail), question (unresolved), bookmark (a link worth keeping; put it in ref), idea. Others are allowed; reuse the ones view lists before inventing new ones.',
   },
   body: { type: 'string', description: 'One commitment or one fact, in a short sentence.' },
   detail: { type: 'string', description: 'Longer text: reasoning, background, the content of the note.' },
@@ -38,14 +42,14 @@ const itemProperties = {
   ref: { type: 'string', description: 'Link or path to where the full document lives.' },
 };
 
-// On update, topics and people change through add_/remove_ instead.
-const { topics: _topics, people: _people, ...editableProperties } = itemProperties;
+// On update, tags, topics and people change through add_/remove_ instead.
+const { tags: _tags, topics: _topics, people: _people, ...editableProperties } = itemProperties;
 
 export const TOOLS = [
   {
     name: 'capture',
     description:
-      'Record something the person said or that you observed, plus the tasks, events, notes, decisions and questions in it. Use this whenever something worth keeping comes up; the person should never have to ask for it or say where it goes. Topics and people are created by naming them. Safe to retry with the same key.',
+      'Record something the person said or that you observed, plus the tasks, events and notes in it (decisions, questions and bookmarks are notes with a tag). Use this whenever something worth keeping comes up; the person should never have to ask for it or say where it goes. Topics and people are created by naming them. Safe to retry with the same key.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -81,7 +85,8 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        kind: { type: 'string', enum: ['task', 'event', 'note', 'decision', 'question'] },
+        kind: { type: 'string', enum: ['task', 'event', 'note'] },
+        tags: { ...names, description: 'Only items carrying all of these tags.' },
         state: { type: 'string', enum: ['active', 'done', 'dropped', 'any'], description: 'Default active.' },
         topic: { type: 'string', description: 'Topic name or id.' },
         person: { type: 'string', description: 'Anything involving this person.' },
@@ -101,7 +106,7 @@ export const TOOLS = [
   {
     name: 'view',
     description:
-      'With no ref: every topic and person in the space, with activity counts. Call this first in a conversation so you reuse existing names. With a topic or person name: everything that refers to it, its open items by kind, what closed recently and its history.',
+      'With no ref: every topic, person and tag in the space, with activity counts. Call this first in a conversation so you reuse existing names. With a topic or person name: everything that refers to it, its open items by kind, what closed recently and its history.',
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -122,6 +127,8 @@ export const TOOLS = [
         ...editableProperties,
         state: { type: 'string', description: 'Items: active, done, dropped. Topics: active, paused, done, dropped.' },
         resolution: { type: 'string', description: 'The answer to a question, the outcome, or why something was dropped.' },
+        add_tags: names,
+        remove_tags: names,
         add_topics: names,
         remove_topics: names,
         add_people: names,

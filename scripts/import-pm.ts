@@ -4,7 +4,7 @@
 //   node scripts/import-pm.ts <projects-dir> <store.db> [--skip name,name]
 //
 // Each project folder becomes a topic; each checkbox in tasks.md a task; each
-// file in decisions/ a decision. tasks.md carries no dates per task, so a
+// file in decisions/ a note tagged decision. tasks.md carries no dates per task, so a
 // task's last-affirmed date is taken to be the file's modification time.
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -80,7 +80,8 @@ for (const name of readdirSync(dir).sort()) {
         key: path,
         items: [
           {
-            kind: 'decision',
+            kind: 'note',
+            tags: ['decision'],
             body: (/^#\s*(.+)$/m.exec(content)?.[1] ?? file).slice(0, 300),
             detail: content,
             ref: path,

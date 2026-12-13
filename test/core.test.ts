@@ -70,11 +70,12 @@ test('find filters by topic, person and text', () => {
     items: [
       { kind: 'task', body: 'Book flights', topics: ['Lisbon trip'], owner: 'David' },
       { kind: 'task', body: 'Ask Rollie about the hall', topics: ['Council'], waiting_on: 'Rollie' },
-      { kind: 'question', body: 'Do we need travel insurance?', topics: ['Lisbon trip'] },
+      { kind: 'note', tags: ['Question'], body: 'Do we need travel insurance?', topics: ['Lisbon trip'] },
     ],
   });
   assert.equal(find(ctx, { topic: 'Lisbon trip' }).items.length, 2);
-  assert.equal(find(ctx, { topic: 'Lisbon trip', kind: 'question' }).items.length, 1);
+  assert.equal(find(ctx, { topic: 'Lisbon trip', tags: ['question'] }).items.length, 1);
+  assert.deepEqual(view(ctx).tags, [{ tag: 'question', active_items: 1 }]);
   assert.equal(find(ctx, { waiting_on: 'Rollie' }).items[0].body, 'Ask Rollie about the hall');
   assert.equal(find(ctx, { text: 'flights' }).items.length, 1);
   assert.match(find(ctx, { topic: 'Nope' }).note, /No topic/);
@@ -198,11 +199,14 @@ test('update edits, relinks and records history; topics can be renamed but not c
     due: '2027-03-01',
     fields: { insurer: 'Aviva', premium: 1800 },
     add_topics: ['Money'],
+    add_tags: ['#Renewal', 'insurance'],
     remove_topics: ['Car'],
     owner: 'David',
   });
   assert.equal(result.item.kind, 'task');
   assert.deepEqual(result.item.topics, ['Money']);
+  assert.deepEqual(result.item.tags, ['renewal', 'insurance']);
+  assert.deepEqual(update(ctx, { id: items[0].id, remove_tags: ['renewal'] }).item.tags, ['insurance']);
   assert.deepEqual(result.item.fields, { insurer: 'Aviva', premium: 1800 });
   assert.equal(update(ctx, { id: items[0].id, fields: { premium: null } }).item.fields.premium, undefined);
 

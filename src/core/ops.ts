@@ -21,6 +21,7 @@ export type ItemInput = {
   kind?: Kind;
   body: string;
   detail?: string;
+  tags?: string[];
   topics?: TopicSpec[];
   people?: string[];
   owner?: string;
@@ -41,6 +42,7 @@ export type CaptureInput = { text: string; source?: string; key?: string; items?
 export type FindInput = {
   kind?: string;
   state?: string;
+  tags?: string[];
   topic?: string;
   person?: string;
   owner?: string;
@@ -84,6 +86,15 @@ function repeatOrNull(value: unknown): string | null {
     throw new InputError('repeat must look like "every week" or "every 3 months" (day, week, month or year)');
   }
   return value;
+}
+
+// A tag says what something is (a decision, a question, a bookmark); a topic
+// says what it is about. Tags are plain lowercase labels with no record of
+// their own.
+function cleanTags(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) throw new InputError('tags must be a list of words');
+  return [...new Set(value.map((v: string) => v.trim().replace(/^#/, '').toLowerCase()).filter(Boolean))];
 }
 
 function text(value: unknown, name: string): string {
@@ -194,6 +205,7 @@ function hydrate(ctx: Ctx, rows: Row[]): Row[] {
     for (const key of ['detail', 'resolution', 'due', 'not_before', 'at', 'repeat', 'ref']) {
       if (row[key] !== null) out[key] = row[key];
     }
+    if (row.tags) out.tags = JSON.parse(row.tags);
     if (row.fields) out.fields = JSON.parse(row.fields);
     if (row.flagged) out.flagged = true;
     if (row.private_to) out.private = true;
@@ -219,13 +231,14 @@ function getItem(ctx: Ctx, id: string): Row {
 function insertItem(ctx: Ctx, input: ItemInput, entryId: string | null, created: { topics: string[]; people: string[] }): string {
   const kind = oneOf(input.kind ?? 'note', ITEM_KINDS, 'kind');
   if (input.private && !ctx.actor) throw new InputError('A private item needs a known person to be private to');
+  const tags = cleanTags(input.tags);
   const id = newId('it');
   const now = stamp(ctx);
   ctx.db
     .prepare(
-      `INSERT INTO item (id, space_id, kind, body, detail, fields, ref, due, not_before, at, repeat, flagged,
+      `INSERT INTO item (id, space_id, kind, body, detail, tags, fields, ref, due, not_before, at, repeat, flagged,
                          private_to, entry_id, affirmed_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -233,6 +246,7 @@ function insertItem(ctx: Ctx, input: ItemInput, entryId: string | null, created:
       kind,
       text(input.body, 'body'),
       input.detail ?? null,
+      tags.length ? JSON.stringify(tags) : null,
       input.fields ? JSON.stringify(input.fields) : null,
       input.ref ?? null,
       dateOrNull(input.due, 'due'),
@@ -328,6 +342,10 @@ export function find(ctx: Ctx, q: FindInput = {}): Row {
     return { items: [], note: `No person named "${q.waiting_on}"` };
   }
 
+  for (const tag of cleanTags(q.tags)) {
+    where.push('EXISTS (SELECT 1 FROM json_each(i.tags) WHERE value = ?)');
+    args.push(tag);
+  }
   if (q.text) {
     where.push('(i.body LIKE ? OR i.detail LIKE ?)');
     args.push(`%${q.text}%`, `%${q.text}%`);
@@ -400,6 +418,11 @@ function updateItem(ctx: Ctx, input: UpdateInput): Row {
   if (has('private')) {
     if (input.private && !ctx.actor) throw new InputError('A private item needs a known person to be private to');
     set.private_to = input.private ? ctx.actor : null;
+  }
+  if (has('add_tags') || has('remove_tags')) {
+    const remove = new Set(cleanTags(input.remove_tags));
+    const tags = [...new Set([...(before.tags ? JSON.parse(before.tags) : []), ...cleanTags(input.add_tags)])].filter((t) => !remove.has(t));
+    set.tags = tags.length ? JSON.stringify(tags) : null;
   }
   if (has('fields')) {
     // Merge: a null value removes that key; null for the whole thing clears it.
@@ -484,12 +507,12 @@ function spawnNext(ctx: Ctx, done: Row): string {
   const hasDate = done.due || done.at || done.not_before;
   ctx.db
     .prepare(
-      `INSERT INTO item (id, space_id, kind, body, detail, fields, ref, due, not_before, at, repeat, flagged,
+      `INSERT INTO item (id, space_id, kind, body, detail, tags, fields, ref, due, not_before, at, repeat, flagged,
                          private_to, entry_id, affirmed_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
-      id, ctx.space, done.kind, done.body, done.detail, done.fields, done.ref,
+      id, ctx.space, done.kind, done.body, done.detail, done.tags, done.fields, done.ref,
       hasDate ? move(done.due) : shiftDate(day, every, unit as Unit),
       move(done.not_before), move(done.at), done.repeat, done.flagged,
       done.private_to, done.entry_id, now, now, now,
@@ -615,8 +638,14 @@ function overview(ctx: Ctx): Row {
          FROM person p WHERE p.space_id = ? ORDER BY p.is_member DESC, p.name`,
     )
     .all(ctx.actor, ctx.space) as Row[];
+  const tags = ctx.db
+    .prepare(
+      `SELECT j.value AS tag, COUNT(*) AS active_items FROM item i, json_each(i.tags) j
+        WHERE i.space_id = ? AND i.state = 'active' AND ${VISIBLE} GROUP BY j.value ORDER BY active_items DESC`,
+    )
+    .all(ctx.space, ctx.actor) as Row[];
   const strip = (row: Row) => Object.fromEntries(Object.entries(row).filter(([, v]) => v !== null && v !== 0));
-  return { today: today(ctx), topics: topics.map(strip), people: people.map(strip) };
+  return { today: today(ctx), topics: topics.map(strip), people: people.map(strip), tags: tags.map(strip) };
 }
 
 function topicView(ctx: Ctx, topic: Row): Row {
