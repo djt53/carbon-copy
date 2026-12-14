@@ -1,11 +1,11 @@
 ---
 name: organize
-description: How and when to use the person's organization record (the capture, find, view, update and review tools of the "record" connector). Use whenever the person mentions something to do, a date, a decision, a fact about their life, or someone they are dealing with; whenever they ask what is on their plate, what is coming up, or where something stands; and whenever you finish, learn or find something on their behalf that they will want kept.
+description: How and when to use the person's organization record (Carbon Copy: the capture, find, view, update and review tools). Use whenever the person mentions something to do, a date, a decision, a fact about their life, or someone they are dealing with; whenever they ask what is on their plate, what is coming up, or where something stands; and whenever you finish, learn or find something on their behalf that they will want kept.
 ---
 
-# The organization record
+# Carbon Copy: the organization record
 
-This is the person's own record of what they are keeping track of: tasks, events and notes, linked to the topics and people they are about. It persists across conversations and is shared by every agent the person uses. You are one of its keepers.
+Carbon Copy is the person's own record of what they are keeping track of: tasks, events and notes, linked to the topics and people they are about. It persists across conversations and is shared by every agent the person uses. You are one of its keepers.
 
 It is a tool, not a set of orders. It does not change what you do for the person, what you read on their behalf, how often you check in, or how you talk. It gives you somewhere reliable to put things and somewhere reliable to look. This guide covers how and when to use it well.
 

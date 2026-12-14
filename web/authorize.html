@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Your record</title>
+<title>Carbon Copy</title>
 <style>
   :root { --bg: #f7f5f0; --ink: #1d1c1a; --soft: #6b6862; --line: #dcd8cf; --card: #fffdf9; --accent: #1d1c1a; --on-accent: #f7f5f0; --bad: #9a3324; }
   @media (prefers-color-scheme: dark) {
@@ -32,17 +32,20 @@
   .google { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; }
   .link { border: 0; padding: 0; background: none; color: var(--soft); text-decoration: underline; font-size: 14px; }
   .foot { margin-top: 16px; font-size: 14px; color: var(--soft); }
+  .mark { font: italic 400 17px/1 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; letter-spacing: 0.01em; color: var(--soft); margin: 0 0 28px; }
+  .mark b { font-style: normal; font-weight: 400; color: var(--ink); }
   .error { color: var(--bad); font-size: 14px; margin: 14px 0 0; min-height: 1px; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
+  <p class="mark" aria-label="Carbon Copy"><b>carbon</b> copy</p>
   <section id="loading"><p>One moment…</p></section>
 
   <section id="signin" hidden>
-    <h1>Sign in to your record</h1>
-    <p>One account, so that every agent you connect reaches the same record.</p>
+    <h1>Tell one. The rest are copied in.</h1>
+    <p>Carbon Copy keeps what your agents save for you in one record, so every agent you use reaches the same one.</p>
     <div class="card">
       <button class="primary google" id="google">
         <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path fill="currentColor" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62zM9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18zM3.96 10.71a5.41 5.41 0 0 1 0-3.42V4.96H.96a9 9 0 0 0 0 8.08l3-2.33zM9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg>
@@ -54,12 +57,12 @@
   </section>
 
   <section id="consent" hidden>
-    <h1>Connect <span id="client">this agent</span> to your record?</h1>
+    <h1>Copy <span id="client">this agent</span> in?</h1>
     <p>Signed in as <span id="who"></span>. <button class="link" id="signout">Not you?</button></p>
     <div class="card">
       <dl>
         <dt>What it can do</dt>
-        <dd>Save tasks, dates, decisions and notes for you, and read what your other agents have saved.</dd>
+        <dd>Save tasks, dates, decisions and notes to your record, and read what your other agents have saved there.</dd>
         <dt>What the account is for</dt>
         <dd>Identity, so each agent reaches the same record, and storage, to keep what your agents save for you in a secure database.</dd>
         <dt>What it cannot do</dt>
@@ -70,14 +73,14 @@
     </div>
     <div class="row">
       <button id="deny">Cancel</button>
-      <button class="primary" id="approve">Connect</button>
+      <button class="primary" id="approve">Copy in</button>
     </div>
     <p class="error" id="consent-error" role="alert"></p>
   </section>
 
   <section id="idle" hidden>
     <h1>You are signed in</h1>
-    <p>Signed in as <span id="idle-who"></span>. To connect an agent, add this record from the agent's own settings; it will bring you back here.</p>
+    <p>Signed in as <span id="idle-who"></span>. To copy an agent in, add Carbon Copy from the agent's own settings; it will bring you back here.</p>
     <button id="idle-signout">Sign out</button>
   </section>
 

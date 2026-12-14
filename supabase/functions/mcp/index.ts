@@ -63,7 +63,7 @@ Deno.serve(async (req) => {
   const path = new URL(req.url).pathname;
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   if (path.includes('oauth-protected-resource')) {
-    return json({ resource: RESOURCE, authorization_servers: [ISSUER], bearer_methods_supported: ['header'], resource_name: 'agent-pm' });
+    return json({ resource: RESOURCE, authorization_servers: [ISSUER], bearer_methods_supported: ['header'], resource_name: 'Carbon Copy' });
   }
 
   const token = req.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];

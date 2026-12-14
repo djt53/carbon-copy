@@ -58,7 +58,7 @@ test('the stdio process speaks the protocol end to end and persists to disk', as
     { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'capture', arguments: { text: 'Buy salt', items: [{ kind: 'task', body: 'Buy salt', topics: ['House'] }] } } },
   ]);
   assert.equal(first.length, 2);
-  assert.equal(first[0].result.serverInfo.name, 'agent-pm');
+  assert.equal(first[0].result.serverInfo.name, 'carbon-copy');
 
   const second = await run([{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'view', arguments: { ref: 'House' } } }]);
   assert.equal(JSON.parse(second[0].result.content[0].text).tasks[0].body, 'Buy salt');
