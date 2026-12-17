@@ -1,0 +1,7 @@
+# Served by Cloudflare Pages with every page. The consent page must never be
+# framed: a hidden frame could trick someone into approving an agent.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://apnmhbuhaqabrzfhucua.supabase.co; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer

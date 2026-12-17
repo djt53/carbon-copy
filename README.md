@@ -63,7 +63,7 @@ To use the local server from Claude Code:
 claude mcp add carbon-copy \
   --env AGENT_PM_ACCOUNT=David \
   --env AGENT_PM_CLIENT=claude-code \
-  -- node ~/projects/agent-pm/src/mcp/main.ts
+  -- node /path/to/carbon-copy/src/mcp/main.ts
 ```
 
 The store is created on first use in `~/.agent-pm/store`. The server reads these environment variables:

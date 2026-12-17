@@ -120,7 +120,7 @@ export const TOOLS = [
   {
     name: 'update',
     description:
-      'Change one record by id. For an item: edit it, complete it (state done), drop it (state dropped, with a resolution saying why), move its dates, or relink it. Calling with only an id affirms that a task still matters, which keeps it from going dormant. For a topic (tp_): rename, describe, nest or share it. For a person (pe_): rename or describe. Nothing is ever deleted.',
+      'Change one record by id. For an item: edit it, complete it (state done), drop it (state dropped, with a resolution saying why), move its dates, or relink it. Calling with only an id affirms that a task still matters, which keeps it from going dormant. For a topic (tp_): rename, describe, nest or share it, or accept or decline an invitation to one that view or review listed. For a person (pe_): rename or describe. Nothing is ever deleted.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -137,8 +137,10 @@ export const TOOLS = [
         add_people: names,
         remove_people: names,
         blocks: { ...names, description: 'Ids of items this one blocks. Replaces the current set.' },
-        part_of: { type: 'string', description: 'Item: id of the parent item. Topic: name of the parent topic; a nested topic is shared with whoever the parent is shared with.' },
-        share_with: { ...names, description: 'Topics only: who to share this topic with, as the email address each person signed in with (a contact already shared with can be named instead). They must have connected the record to one of their own agents first; if not, you get an error to pass on. They will see everything about the topic and about topics nested under it, except private items. Only when the person asks.' },
+        part_of: { type: 'string', description: 'Item: id of the parent item. Topic you own: name of the parent topic; a nested topic is shared with whoever the parent is shared with.' },
+        share_with: { ...names, description: 'Topics only: who to share this topic with, as the email address each person signs in with (a contact who has accepted a share before can be named instead). Each gets an invitation; once they accept from one of their own agents they see everything about the topic and about topics nested under it, except private items. Only when the person asks.' },
+        accept: { type: 'boolean', description: 'Topics only: accept an invitation to this topic. Only when the person says to; tell them who it is from first.' },
+        decline: { type: 'boolean', description: 'Topics only: decline an invitation to this topic.' },
         unshare_with: { ...names, description: 'Topics only: people to stop sharing this topic with.' },
         supersedes: { type: 'string', description: 'Id of the item this one replaces.' },
         name: { type: 'string', description: 'Topics and people only.' },
@@ -166,8 +168,13 @@ export const TOOLS = [
   },
 ] as const;
 
+// The most a single call may carry, as JSON. Generous for anything a person
+// would say; a ceiling for anything else.
+const MAX_ARGS = 100_000;
+
 export async function callTool(ctx: Ctx, name: string, args: unknown): Promise<unknown> {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) throw new InputError(`Unknown tool: ${name}`);
+  if (JSON.stringify(args ?? {}).length > MAX_ARGS) throw new InputError(`That is too much for one call. Keep it under ${MAX_ARGS} characters, or split it up.`);
   return (tool.run as (ctx: Ctx, input: any) => Promise<unknown>)(ctx, args ?? {});
 }

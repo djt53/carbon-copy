@@ -59,6 +59,7 @@
   <section id="consent" hidden>
     <h1>Copy <span id="client">this agent</span> in?</h1>
     <p>Signed in as <span id="who"></span>. <button class="link" id="signout">Not you?</button></p>
+    <p>Approving sends access to <b id="dest"></b>. If that is not where the agent you are connecting lives, cancel.</p>
     <div class="card">
       <dl>
         <dt>What it can do</dt>
@@ -90,7 +91,7 @@
   </section>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV" crossorigin="anonymous"></script>
 <script>
 (async () => {
   const $ = (id) => document.getElementById(id);
@@ -111,7 +112,10 @@
     if (error) return fail(error.message + ' Go back to your agent and connect again.');
     // Already approved for this agent before: go straight back.
     if (data && !('authorization_id' in data) && data.redirect_url) return location.replace(data.redirect_url);
+    // The name is whatever the agent registered with, so also show where the
+    // access goes, which is the part a lookalike cannot fake.
     $('client').textContent = data?.client?.name || 'this agent';
+    try { $('dest').textContent = new URL(data.redirect_uri).host; } catch { return fail('This request does not say where to send access. Go back to your agent and connect again.'); }
     $('who').textContent = user.email;
     show('consent');
   }

@@ -109,18 +109,31 @@ CREATE TABLE IF NOT EXISTS relation (
 CREATE UNIQUE INDEX IF NOT EXISTS relation_live ON relation(from_id, rel, to_id) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS relation_to ON relation(to_id, rel);
 
--- Sharing is a topic at a time. A share gives an account everything about the
--- topic and about anything nested under it, except items marked private.
+-- Sharing is a topic at a time. An accepted share gives an account everything
+-- about the topic and about anything nested under it, except items marked
+-- private. Hosted, a share is an invitation to an email address: account_id
+-- is filled in once someone signs in with that address, and nothing is
+-- visible until they accept.
 CREATE TABLE IF NOT EXISTS share (
-  id         TEXT PRIMARY KEY,
-  topic_id   TEXT NOT NULL REFERENCES topic(id),
-  account_id TEXT NOT NULL REFERENCES account(id),
-  granted_by TEXT NOT NULL REFERENCES account(id),
-  created_at TEXT NOT NULL,
-  ended_at   TEXT
+  id          TEXT PRIMARY KEY,
+  topic_id    TEXT NOT NULL REFERENCES topic(id),
+  account_id  TEXT REFERENCES account(id),
+  email       TEXT,
+  granted_by  TEXT NOT NULL REFERENCES account(id),
+  created_at  TEXT NOT NULL,
+  accepted_at TEXT,
+  ended_at    TEXT
 );
+ALTER TABLE share ALTER COLUMN account_id DROP NOT NULL;
+ALTER TABLE share ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE share ADD COLUMN IF NOT EXISTS accepted_at TEXT;
+-- Shares made before invitations existed were local, had no email and took
+-- effect at once.
+UPDATE share SET accepted_at = created_at WHERE accepted_at IS NULL AND email IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS share_live ON share(topic_id, account_id) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS share_invite ON share(topic_id, email) WHERE ended_at IS NULL AND email IS NOT NULL;
 CREATE INDEX IF NOT EXISTS share_account ON share(account_id);
+CREATE INDEX IF NOT EXISTS share_email ON share(email) WHERE account_id IS NULL;
 
 -- Written as a side effect of every write. Work logs and "last touched" are
 -- views over this table.

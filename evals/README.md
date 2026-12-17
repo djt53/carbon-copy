@@ -2,7 +2,7 @@
 
 The guidance (the skill, the tool descriptions and the server instructions) is a core part of the product. It is only as good as what agents do with it, so it has to be tested against real models.
 
-**Status:** runnable against Claude. First full run (2026-12-13, `results/2026-12-13-21-54-39/`): 43/45 with tools only, 44/45 with the skill. The scenarios are too easy to separate the two conditions; see "What the first run showed".
+**Status:** runnable against Claude. First full run (2026-12-13): 43/45 with tools only, 44/45 with the skill. The scenarios are too easy to separate the two conditions; see "What the first run showed".
 
 ## Running
 
@@ -13,7 +13,7 @@ node evals/run.ts --only never-store-secrets --runs 5 --skill on
 
 The agent is Claude driven through the `claude` CLI, using its sign-in (no API key). Built-in tools, settings, memory and skills are off; our MCP server is the only tool, on a fresh store seeded for each conversation. A full run is 90 conversations, about ten minutes, and roughly $2.50 of usage as the CLI reports it, plus the judge.
 
-Each run writes `results/<time>/summary.md` and `runs.jsonl` (every call, reply and check).
+Each run writes `results/<time>/summary.md` and `runs.jsonl` (every call, reply and check). Results stay local and are not committed.
 
 ## What the first run showed
 

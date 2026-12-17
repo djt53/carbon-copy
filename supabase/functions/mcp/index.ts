@@ -79,9 +79,14 @@ Deno.serve(async (req) => {
   // No stream to offer: every reply goes back on the request that asked.
   if (req.method !== 'POST') return json({ error: 'Use POST.' }, 405, { Allow: 'POST, OPTIONS' });
 
+  // A ceiling on what one request may carry, so nobody can fill the database
+  // or hold the function with one call.
+  if (Number(req.headers.get('content-length') ?? 0) > 1_000_000) return json({ error: 'Request too large.' }, 413);
   let body: any;
   try {
-    body = await req.json();
+    const raw = await req.text();
+    if (raw.length > 1_000_000) return json({ error: 'Request too large.' }, 413);
+    body = JSON.parse(raw);
   } catch {
     return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   }
@@ -96,6 +101,7 @@ Deno.serve(async (req) => {
       client: await clientName(claims.client_id),
     });
     const messages = Array.isArray(body) ? body : [body];
+    if (messages.length > 20) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'At most 20 messages per request' } }, 400);
     const replies = [];
     for (const message of messages) {
       const reply = await handle(ctx, message);

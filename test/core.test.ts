@@ -306,7 +306,7 @@ test('view since a date lists what changed, by whom and through which agent, res
   assert.equal(hers.includes('task: Call the roofer'), true);
 });
 
-test('signed-in accounts share by email address, never by name', async () => {
+test('signed-in accounts share by invitation to an email address', async () => {
   const db = await openLocal();
   const now = () => new Date('2026-12-13T15:00:00Z');
   const david = await signedIn(db, { authId: 'u-1', email: 'david@example.com', name: 'David', timezone: 'America/Toronto', client: 'claude', now });
@@ -319,16 +319,87 @@ test('signed-in accounts share by email address, never by name', async () => {
   await capture(david, { text: 'x', items: [{ kind: 'task', body: 'Fix the gate', owner: 'me', topics: ['House'] }] });
   const house = (await view(david)).topics[0];
 
-  // A bare name could be anyone, and an unknown address is nobody yet.
+  // A bare name could be anyone.
   await assert.rejects(() => update(david, { id: house.id, share_with: ['Sam'] }), /email address/);
-  await assert.rejects(() => update(david, { id: house.id, share_with: ['nobody@example.com'] }), /Nobody has signed in/);
-  assert.equal((await find(sam, {})).items.length, 0);
 
-  assert.deepEqual((await update(david, { id: house.id, share_with: ['sam@example.com'] })).topic.shared_with, ['Sam']);
+  // An address nobody uses yet and one somebody does get the same reply, and
+  // the owner sees only the addresses, not who is behind them.
+  const unknown = (await update(david, { id: house.id, share_with: ['nobody@example.com'] })).topic;
+  const known = (await update(david, { id: house.id, share_with: ['sam@example.com'] })).topic;
+  assert.deepEqual(unknown.invited, ['nobody@example.com']);
+  assert.deepEqual(known.invited, ['nobody@example.com', 'sam@example.com']);
+  assert.equal(known.shared_with, undefined);
+  assert.equal((await view(david)).people.length, 1);
+
+  // Nothing reaches Sam until Sam accepts.
+  assert.equal((await find(sam, {})).items.length, 0);
+  assert.deepEqual((await view(sam)).invitations, [{ topic: house.id, name: 'House', from: 'David (david@example.com)' }]);
+  assert.deepEqual((await review(sam)).invitations?.length, 1);
+  await assert.rejects(() => update(other, { id: house.id, accept: true }), /No invitation/);
+  assert.deepEqual((await update(sam, { id: house.id, accept: true })).topic.owned_by, 'David');
   assert.deepEqual((await find(sam, {})).items.map((i: any) => [i.body, i.owner, i.added_by]), [['Fix the gate', 'David', 'David']]);
   assert.equal((await find(other, {})).items.length, 0);
+  assert.equal((await view(sam)).invitations, undefined);
+  assert.deepEqual((await view(david, { ref: 'House' })).topic.shared_with, ['Sam']);
 
-  // Once shared with, the contact's name is enough.
+  // Once accepted, the contact's name is enough, and later shares need no answer.
+  await capture(david, { text: 'x', items: [{ kind: 'note', body: 'Garden plan', topics: ['Garden'] }] });
+  const garden = (await view(david)).topics.find((t: any) => t.name === 'Garden');
+  await update(david, { id: garden.id, share_with: ['Sam'] });
+  assert.equal((await find(sam, { topic: 'Garden' })).items.length, 1);
   await update(david, { id: house.id, unshare_with: ['Sam'] });
-  assert.equal((await find(sam, {})).items.length, 0);
+  assert.equal((await find(sam, { topic: 'House' })).items.length, 0);
+
+  // An invitation to an address waits for whoever signs in with it, who can decline.
+  const later = await signedIn(db, { authId: 'u-4', email: 'nobody@example.com', name: 'Nobody', now });
+  assert.equal((await view(later)).invitations.length, 1);
+  assert.deepEqual(await update(later, { id: house.id, decline: true }), { declined: house.id });
+  assert.equal((await view(later)).invitations, undefined);
+  assert.equal((await find(later, {})).items.length, 0);
+});
+
+test('a shared item shows nothing else from its owner\'s record', async () => {
+  const { ctx } = await setup();
+  const sam = await asAccount(ctx, 'Sam');
+  await capture(ctx, { text: 'x', items: [{ kind: 'task', body: 'Fix the gutter', topics: ['Home', 'Divorce'], people: ['Dr Lee'] }] });
+  const topics = Object.fromEntries((await view(ctx)).topics.map((t: any) => [t.name, t]));
+  await update(ctx, { id: topics['Home'].id, part_of: 'Private plans' });
+  await update(ctx, { id: topics['Home'].id, share_with: ['Sam'] });
+
+  const seen = (await find(sam, {})).items[0];
+  assert.deepEqual(seen.topics, ['Home']);
+  assert.equal(seen.people, undefined);
+  assert.equal((await view(sam, { ref: 'Home' })).topic.part_of, undefined);
+  // The owner still sees all of it.
+  const mine = (await find(ctx, {})).items[0];
+  assert.deepEqual([mine.topics.sort(), mine.people], [['Divorce', 'Home'], ['Dr Lee']]);
+});
+
+test('someone shared with cannot pass the owner\'s items on or take them out of the owner\'s topics', async () => {
+  const { ctx } = await setup();
+  const sam = await asAccount(ctx, 'Sam');
+  const carol = await asAccount(ctx, 'Carol');
+  await capture(ctx, { text: 'x', items: [{ kind: 'task', body: 'Pay rent', topics: ['Home'] }] });
+  const home = (await view(ctx)).topics[0];
+  await update(ctx, { id: home.id, share_with: ['Sam'] });
+
+  await capture(sam, { text: 'x', items: [{ kind: 'note', body: 'Sam note', topics: ['Sams'] }] });
+  const sams = (await view(sam)).topics.find((t: any) => t.name === 'Sams');
+  await update(sam, { id: sams.id, share_with: ['Carol'] });
+  const rent = (await find(sam, { text: 'rent' })).items[0];
+
+  // Filing it under a topic of Sam's keeps it to Sam.
+  await update(sam, { id: rent.id, add_topics: ['Sams'] });
+  assert.deepEqual((await find(carol, {})).items.map((i: any) => i.body), ['Sam note']);
+  assert.deepEqual((await find(sam, { topic: 'Sams' })).items.map((i: any) => i.body).sort(), ['Pay rent', 'Sam note']);
+
+  // Nesting the owner's topic is the owner's call.
+  await assert.rejects(() => update(sam, { id: home.id, part_of: 'Sams' }), /Only the person who owns/);
+
+  // Removing the owner's topic from the owner's item does nothing.
+  await update(sam, { id: rent.id, remove_topics: ['Home'] });
+  assert.deepEqual((await find(ctx, { topic: 'Home' })).items.map((i: any) => i.body), ['Pay rent']);
+  // Sam can still remove the link Sam made.
+  await update(sam, { id: rent.id, remove_topics: ['Sams'] });
+  assert.deepEqual((await find(sam, { topic: 'Sams' })).items.map((i: any) => i.body), ['Sam note']);
 });

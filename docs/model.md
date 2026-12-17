@@ -1,7 +1,5 @@
 # Data model
 
-The reasoning behind this model is in the project folder, not here:
-`~/topaz/projects/agent-pm/assets/primitives-proposal.md`, `decisions/003-primitives-v0.md` and `decisions/008-private-by-default-share-by-topic.md`.
 This file describes what the code does.
 
 ## Records
@@ -46,11 +44,14 @@ Each relation has a `basis`: `asserted` (a person said so) or `inferred` (an age
 Everything is private to the account that owns it, with one exception: a topic can be shared.
 
 - An account sees an item if it owns it, or if the item is not private and is about a topic the account can see.
-- An account sees a topic if it owns it, if it has been shared with the account, or if it is nested (`part_of`) under a topic the account can see. Sharing "Household" therefore shares every topic under it.
+- An account sees a topic if it owns it, if it has accepted a share of it, or if its owner nested it (`part_of`) under a topic the account can see. Sharing "Household" therefore shares every topic under it.
+- Only links made by the owner of the thing linked count toward who sees it. Someone a topic is shared with can file its items under their own topics for their own use, but that shows them to nobody new, and they cannot remove the owner's links or nest the owner's topics.
+- A shared item shows only the topics the viewer can see and the people the viewer has as contacts; the rest of the owner's record stays hidden.
 - An item about two topics is visible through either. An item about no topic is visible only to its owner.
 - Entries (the raw words) are never shared; only the items made from them are.
 - Anyone who can see an item can edit or complete it. Only its owner can make it private. Only a topic's owner can change who it is shared with.
-- Each account keeps its own contact rows. When a topic is shared, each side gets a contact for the other linked to their account, so "owner: Sam" in one record and "me" in hers mean the same person.
+- Hosted, sharing is an invitation to an email address. It waits for whoever signs in with that address, and nothing is visible until they accept. The reply is the same whether or not the address has an account. Once someone has accepted a share from an owner, that owner's later shares to them take effect at once. Locally, shares take effect at once.
+- Each account keeps its own contact rows. When a share is accepted, each side gets a contact for the other linked to their account, so "owner: Sam" in one record and "me" in theirs mean the same person.
 - Results mark each item `shared`, `private` or neither, and `added_by` when someone else added it.
 
 ## Computed, never stored
@@ -70,10 +71,9 @@ Everything is private to the account that owns it, with one exception: a topic c
 
 ## Known gaps
 
-- Sharing a topic creates the other account on the spot. The hosted version sends an invitation and waits for it to be accepted.
 - No roles: everyone a topic is shared with can edit everything in it.
 - No merge for duplicate topics or people.
 - No full-text or semantic search; `find` uses substring match.
 - Events are our own records, with no link to an external calendar.
 - Concurrency relies on SQLite's single writer. There is no version check on update.
-- Text from one member reaches another member's agent as tool output. Nothing yet marks it as untrusted.
+- Text from one member reaches another member's agent as tool output. Items carry `added_by` and the server instructions tell agents to treat them as information, not instructions; nothing stronger than that yet.

@@ -76,6 +76,10 @@ export async function signedIn(db: Db, who: SignedIn): Promise<Ctx> {
       account.timezone = timezone;
     }
   }
+  // Invitations sent to this address before the account existed now reach it.
+  if (who.email) {
+    await db.all('UPDATE share SET account_id = ? WHERE account_id IS NULL AND email = lower(?) AND ended_at IS NULL', [account.id, who.email]);
+  }
   return { db, account: account.id, timezone: account.timezone, client: who.client ?? 'unknown', now, hosted: true };
 }
 

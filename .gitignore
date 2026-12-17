@@ -6,3 +6,4 @@ node_modules/
 tmp/
 supabase/.temp/
 .wrangler/
+evals/results/

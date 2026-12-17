@@ -117,12 +117,18 @@ async function logChange(ctx: Ctx, target: string, action: string, summary: stri
 // ---------------------------------------------------------------- visibility
 //
 // Everything is private to the account that owns it, with one exception: a
-// topic can be shared with another account. Sharing a topic shares every
-// item about it, and about anything nested under it, unless the item is
-// marked private.
+// topic can be shared with another account, who sees it once they accept.
+// Sharing a topic shares every item about it, and about anything nested under
+// it, unless the item is marked private.
+//
+// Only links made by the owner of the thing being linked count. Someone a
+// topic is shared with can file its items under their own topics, or nest it
+// under one, for their own use, but that never shows the items to anyone the
+// owner did not share with.
 
 const NESTED = `SELECT r.from_id FROM relation r JOIN seen ON r.to_id = seen.id
-                 WHERE r.rel = 'part_of' AND r.ended_at IS NULL AND r.from_id LIKE 'tp_%'`;
+                 JOIN topic child ON child.id = r.from_id AND child.owner_id = r.owner_id
+                 WHERE r.rel = 'part_of' AND r.ended_at IS NULL`;
 
 // Ids of the topics this account can see, as a JSON array for LIST.
 async function visibleTopics(ctx: Ctx): Promise<string> {
@@ -130,7 +136,7 @@ async function visibleTopics(ctx: Ctx): Promise<string> {
     ctx,
     `WITH RECURSIVE seen(id) AS (
        SELECT id FROM topic WHERE owner_id = ?
-       UNION SELECT topic_id FROM share WHERE account_id = ? AND ended_at IS NULL
+       UNION SELECT topic_id FROM share WHERE account_id = ? AND accepted_at IS NOT NULL AND ended_at IS NULL
        UNION ${NESTED})
      SELECT id FROM seen`,
     ctx.account,
@@ -145,7 +151,7 @@ async function sharedTopics(ctx: Ctx): Promise<Set<string>> {
   const rows = await all(
     ctx,
     `WITH RECURSIVE seen(id) AS (
-       SELECT topic_id FROM share WHERE ended_at IS NULL AND topic_id IN ${LIST}
+       SELECT topic_id FROM share WHERE accepted_at IS NOT NULL AND ended_at IS NULL AND topic_id IN ${LIST}
        UNION ${NESTED})
      SELECT id FROM seen`,
     await visibleTopics(ctx),
@@ -156,7 +162,7 @@ async function sharedTopics(ctx: Ctx): Promise<Set<string>> {
 // Takes two parameters: the account id, then visibleTopics().
 const VISIBLE = `(i.owner_id = ? OR (i.private = 0 AND EXISTS (
   SELECT 1 FROM relation v WHERE v.from_id = i.id AND v.rel = 'about' AND v.ended_at IS NULL
-     AND v.to_id IN ${LIST})))`;
+     AND v.owner_id = i.owner_id AND v.to_id IN ${LIST})))`;
 const vis = async (ctx: Ctx) => [ctx.account, await visibleTopics(ctx)];
 
 // Looks a topic up by id or name among those the account can see, preferring
@@ -223,11 +229,13 @@ async function link(ctx: Ctx, from: string, rel: string, to: string, basis = 'as
   );
 }
 
-// Ends live relations rather than deleting them. Omit `to` to end all of a kind.
-async function unlink(ctx: Ctx, from: string, rel: string, to?: string): Promise<void> {
-  const sql = `UPDATE relation SET ended_at = ? WHERE from_id = ? AND rel = ? AND ended_at IS NULL${to ? ' AND to_id = ?' : ''}`;
+// Ends live relations rather than deleting them. Omit `to` to end all of a
+// kind. With `onlyMine`, ends only the ones this account made.
+async function unlink(ctx: Ctx, from: string, rel: string, to?: string, onlyMine = false): Promise<void> {
+  const sql = `UPDATE relation SET ended_at = ? WHERE from_id = ? AND rel = ? AND ended_at IS NULL${to ? ' AND to_id = ?' : ''}${onlyMine ? ' AND owner_id = ?' : ''}`;
   const args = [stamp(ctx), from, rel];
   if (to) args.push(to);
+  if (onlyMine) args.push(ctx.account);
   await all(ctx, sql, ...args);
 }
 
@@ -246,18 +254,38 @@ function isDormant(row: Row, cutoff: string): boolean {
 const rowById = async (ctx: Ctx, id: string) => (await get(ctx, 'SELECT * FROM item WHERE id = ?', id)) as Row;
 
 // Turns item rows into what an agent sees: only the fields that are set, with
-// relations resolved to names.
+// relations resolved to names. An item shared from someone else's record only
+// shows the topics this account can see, the people it has as contacts of its
+// own, and the items it can open; the rest of the owner's record stays hidden.
 async function hydrate(ctx: Ctx, rows: Row[]): Promise<Row[]> {
   if (!rows.length) return [];
-  const rels = await all(
+  const raw = await all(
     ctx,
-    `SELECT r.from_id, r.rel, r.to_id, COALESCE(t.name, p.name) AS label
+    `SELECT r.from_id, r.rel, r.to_id, r.owner_id, t.id AS topic_id, t.name AS topic_name,
+            p.name AS person_name, p.owner_id AS person_owner,
+            (SELECT m.name FROM person m WHERE m.owner_id = ? AND m.account_id = p.account_id ORDER BY m.created_at LIMIT 1) AS contact_name
        FROM relation r
        LEFT JOIN topic t ON t.id = r.to_id
        LEFT JOIN person p ON p.id = r.to_id
       WHERE r.ended_at IS NULL AND r.from_id IN ${LIST}`,
+    ctx.account,
     JSON.stringify(rows.map((r) => r.id)),
   );
+  const topicsSeen = new Set<string>(JSON.parse(await visibleTopics(ctx)));
+  const linked = [...new Set(raw.filter((r) => r.to_id.startsWith('it_')).map((r) => r.to_id))];
+  const itemsSeen = new Set(
+    linked.length ? (await all(ctx, `SELECT i.id FROM item i WHERE i.id IN ${LIST} AND ${VISIBLE}`, JSON.stringify(linked), ...(await vis(ctx)))).map((r) => r.id) : [],
+  );
+  const rels = raw
+    .map((r) => {
+      if (r.topic_id) return topicsSeen.has(r.topic_id) ? { ...r, label: r.topic_name } : null;
+      if (r.to_id.startsWith('pe_')) {
+        const label = r.person_owner === ctx.account ? r.person_name : r.contact_name;
+        return label ? { ...r, label } : null;
+      }
+      return itemsSeen.has(r.to_id) ? r : null;
+    })
+    .filter((r): r is Row => r !== null);
   const theirs = [...new Set(rows.map((r) => r.owner_id).filter((id) => id !== ctx.account))];
   const others = new Map(
     theirs.length ? (await all(ctx, `SELECT id, name FROM account WHERE id IN ${LIST}`, JSON.stringify(theirs))).map((a) => [a.id, a.name]) : [],
@@ -286,7 +314,7 @@ async function hydrate(ctx: Ctx, rows: Row[]): Promise<Row[]> {
     if (targets('part_of').length) out.part_of = targets('part_of')[0];
     // Who else can see it, so the agent never has to guess.
     if (row.private) out.private = true;
-    else if (mine.some((r) => r.rel === 'about' && shared.has(r.to_id))) out.shared = true;
+    else if (mine.some((r) => r.rel === 'about' && r.owner_id === row.owner_id && shared.has(r.to_id))) out.shared = true;
     if (row.owner_id !== ctx.account) out.added_by = others.get(row.owner_id);
     if (isDormant(row, cutoff)) out.dormant = true;
     return out;
@@ -360,6 +388,7 @@ export function capture(outer: Ctx, input: CaptureInput): Promise<Row> {
     await all(ctx, 'INSERT INTO entry (id, owner_id, at, client, text, source, idem_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
       entryId, ctx.account, stamp(ctx), ctx.client, body, input.source ?? null, input.key ?? null);
 
+    if ((input.items ?? []).length > 50) throw new InputError('At most 50 items per capture');
     const created = { topics: [] as string[], people: [] as string[] };
     const rows: Row[] = [];
     for (const item of input.items ?? []) rows.push(await rowById(ctx, await insertItem(ctx, item, entryId, created)));
@@ -508,6 +537,9 @@ async function updateItem(ctx: Ctx, input: UpdateInput): Promise<Row> {
   const columns = Object.keys(set);
   await all(ctx, `UPDATE item SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, ...columns.map((c) => set[c]), input.id);
 
+  // On someone else's item, only links you made yourself can be removed, so
+  // nobody can take an item out of the owner's topics.
+  const theirs = before.owner_id !== ctx.account;
   const created = { topics: [] as string[], people: [] as string[] };
   const relinked: string[] = [];
   for (const topic of input.add_topics ?? []) {
@@ -516,7 +548,7 @@ async function updateItem(ctx: Ctx, input: UpdateInput): Promise<Row> {
   }
   for (const name of input.remove_topics ?? []) {
     const topic = await findTopic(ctx, name);
-    if (topic) await unlink(ctx, input.id, 'about', topic.id);
+    if (topic) await unlink(ctx, input.id, 'about', topic.id, theirs);
     relinked.push('topics');
   }
   for (const name of input.add_people ?? []) {
@@ -525,7 +557,7 @@ async function updateItem(ctx: Ctx, input: UpdateInput): Promise<Row> {
   }
   for (const name of input.remove_people ?? []) {
     const person = await findPerson(ctx, name);
-    if (person) await unlink(ctx, input.id, 'about', person.id);
+    if (person) await unlink(ctx, input.id, 'about', person.id, theirs);
     relinked.push('people');
   }
   for (const rel of ['owner', 'waiting_on']) {
@@ -546,9 +578,8 @@ async function updateItem(ctx: Ctx, input: UpdateInput): Promise<Row> {
   const previous = Object.fromEntries(changed.map((key) => [key, before[key]]));
   await logChange(ctx, input.id, action, `${action}${what.length ? ` (${what.join(', ')})` : ''}: ${set.body ?? before.body}`, previous);
 
-  // Relinking can take an item out of the caller's own view (removing the
-  // shared topic from someone else's item), so the result is read without
-  // the visibility filter and still describes what was done.
+  // Read back without the visibility filter: the caller could see the item a
+  // moment ago and should see what they did to it.
   const after = await rowById(ctx, input.id);
   const result: Row = { item: (await hydrate(ctx, [after]))[0] };
   if (changed.includes('state') && after.state === 'done' && after.repeat && ['task', 'event'].includes(after.kind)) {
@@ -588,8 +619,10 @@ async function spawnNext(ctx: Ctx, done: Row): Promise<string> {
 }
 
 async function updateTopic(ctx: Ctx, input: UpdateInput): Promise<Row> {
+  if (input.accept || input.decline) return answerInvitation(ctx, input.id, Boolean(input.accept));
   const before = await findTopic(ctx, input.id);
   if (!before) throw new InputError(`No topic with id ${input.id}`);
+  const owned = before.owner_id === ctx.account;
   const set: Row = {};
   if (input.name !== undefined) {
     set.name = text(input.name, 'name');
@@ -605,25 +638,24 @@ async function updateTopic(ctx: Ctx, input: UpdateInput): Promise<Row> {
   await all(ctx, `UPDATE topic SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, ...columns.map((c) => set[c]), before.id);
 
   if (input.part_of !== undefined) {
+    if (!owned) throw new InputError('Only the person who owns a topic can nest it under another');
     await unlink(ctx, before.id, 'part_of');
     if (input.part_of) await link(ctx, before.id, 'part_of', await ensureTopic(ctx, input.part_of, []));
     changed.push('part_of');
   }
 
   const sharing = [...(input.share_with ?? []), ...(input.unshare_with ?? [])];
-  if (sharing.length && before.owner_id !== ctx.account) {
+  if (sharing.length && !owned) {
     throw new InputError('Only the person who owns a topic can change who it is shared with');
   }
   for (const name of input.share_with ?? []) {
-    const other = await accountFor(ctx, name);
-    if (other === ctx.account) throw new InputError('That topic is already yours');
-    await all(ctx, 'INSERT INTO share (id, topic_id, account_id, granted_by, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-      newId('sh'), before.id, other, ctx.account, stamp(ctx));
-    await introduce(ctx, other);
-    changed.push(`shared with ${name}`);
+    changed.push(ctx.hosted ? `invited ${name}` : `shared with ${name}`);
+    await shareTopic(ctx, before.id, name);
   }
   for (const name of input.unshare_with ?? []) {
-    await all(ctx, 'UPDATE share SET ended_at = ? WHERE topic_id = ? AND account_id = ? AND ended_at IS NULL', stamp(ctx), before.id, await accountFor(ctx, name));
+    const who = recipient(ctx, name);
+    await all(ctx, `UPDATE share SET ended_at = ? WHERE topic_id = ? AND ended_at IS NULL AND (account_id = ? OR email = ?)`,
+      stamp(ctx), before.id, ...(await who));
     changed.push(`no longer shared with ${name}`);
   }
 
@@ -632,42 +664,88 @@ async function updateTopic(ctx: Ctx, input: UpdateInput): Promise<Row> {
   return { topic: await topicRecord(ctx, (await findTopic(ctx, before.id))!) };
 }
 
-// The account behind someone the caller wants to share with.
+// Shares a topic with someone.
 //
-// Locally the name is a contact and an account is made for it on the spot.
-// Hosted, accounts only come from sign-in, so the caller gives the email
-// address the other person signed in with; a contact they have already
-// shared with can be named instead. There are no pending invitations yet:
-// the other person has to have signed in first.
-async function accountFor(ctx: Ctx, ref: string): Promise<string> {
+// Locally the name is a contact, an account is made for it on the spot and
+// the share takes effect at once: one machine, one trusted user.
+//
+// Hosted, a share is an invitation to the email address the other person
+// signs in with, and they see nothing until they accept. The reply is the
+// same whether or not anyone has signed in with that address, so sharing
+// cannot be used to find out who uses the record. Someone who has accepted a
+// share from the caller before can be named instead, and their later shares
+// from the caller take effect at once.
+async function shareTopic(ctx: Ctx, topicId: string, ref: string): Promise<void> {
   const name = text(ref, 'who to share with');
+  const insert = (account: string | null, email: string | null, accepted: string | null) =>
+    all(ctx, 'INSERT INTO share (id, topic_id, account_id, email, granted_by, created_at, accepted_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      newId('sh'), topicId, account, email, ctx.account, stamp(ctx), accepted);
+
   if (!ctx.hosted) {
     const person = (await findPerson(ctx, name)) ?? (await findPerson(ctx, await ensurePerson(ctx, name, [])))!;
-    if (person.account_id) return person.account_id;
-    const account = await ensureAccount(ctx.db, person.name, stamp(ctx), ctx.timezone);
-    await all(ctx, 'UPDATE person SET account_id = ? WHERE id = ?', account.id, person.id);
-    return account.id;
+    let account = person.account_id;
+    if (!account) {
+      account = (await ensureAccount(ctx.db, person.name, stamp(ctx), ctx.timezone)).id;
+      await all(ctx, 'UPDATE person SET account_id = ? WHERE id = ?', account, person.id);
+    }
+    if (account === ctx.account) throw new InputError('That topic is already yours');
+    await insert(account, null, stamp(ctx));
+    await introduce(ctx, account);
+    return;
   }
 
-  if (!name.includes('@')) {
+  const [account, email] = await recipient(ctx, name);
+  if (account === ctx.account) throw new InputError('That topic is already yours');
+  // They already accepted something from the caller: no need to ask again.
+  const known = account && (await get(ctx, 'SELECT 1 AS found FROM person WHERE owner_id = ? AND account_id = ?', account, ctx.account));
+  await insert(account, email, known ? stamp(ctx) : null);
+}
+
+// Who a share or unshare refers to, as [account id or null, email or null].
+// Hosted, an email address, or the name of a contact linked to an account.
+async function recipient(ctx: Ctx, ref: string): Promise<[string | null, string | null]> {
+  const name = text(ref, 'who to share with');
+  if (!ctx.hosted || !name.includes('@')) {
     const known = await findPerson(ctx, name);
-    if (known?.account_id) return known.account_id;
-    throw new InputError(`To share with ${name}, give the email address they signed in with. They need to have connected the record to one of their own agents first.`);
-  }
-  const account = await get(ctx, 'SELECT id, name FROM account WHERE lower(email) = lower(?) ORDER BY created_at LIMIT 1', name);
-  if (!account) throw new InputError(`Nobody has signed in as ${name} yet. Ask them to connect the record to one of their agents, then share again.`);
-  if (account.id === ctx.account) return account.id;
-  // Give the caller a contact for them, reusing one of the same name.
-  if (!(await get(ctx, 'SELECT 1 AS found FROM person WHERE owner_id = ? AND account_id = ?', ctx.account, account.id))) {
-    const sameName = await findPerson(ctx, account.name);
-    if (sameName && !sameName.account_id) await all(ctx, 'UPDATE person SET account_id = ? WHERE id = ?', account.id, sameName.id);
-    else {
-      const label = sameName ? `${account.name} (${name})` : account.name;
-      await all(ctx, 'INSERT INTO person (id, owner_id, name, account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-        newId('pe'), ctx.account, label, account.id, stamp(ctx), stamp(ctx));
+    if (known?.account_id) {
+      const account = await get(ctx, 'SELECT email FROM account WHERE id = ?', known.account_id);
+      return [known.account_id, account?.email?.toLowerCase() ?? null];
     }
+    if (!ctx.hosted) return [null, null];
+    throw new InputError(`To share with ${name}, give the email address they sign in with.`);
   }
-  return account.id;
+  const email = name.toLowerCase();
+  const account = await get(ctx, 'SELECT id FROM account WHERE lower(email) = ? ORDER BY created_at LIMIT 1', email);
+  return [account?.id ?? null, email];
+}
+
+// Accepts or declines a topic someone shared with this account. Accepting
+// gives each side a contact for the other.
+async function answerInvitation(ctx: Ctx, topicId: string, accept: boolean): Promise<Row> {
+  const invite = await get(ctx, 'SELECT id, granted_by FROM share WHERE topic_id = ? AND account_id = ? AND accepted_at IS NULL AND ended_at IS NULL', topicId, ctx.account);
+  if (!invite) throw new InputError(`No invitation to topic ${topicId}. view lists any that are waiting.`);
+  if (!accept) {
+    await all(ctx, 'UPDATE share SET ended_at = ? WHERE id = ?', stamp(ctx), invite.id);
+    await logChange(ctx, topicId, 'declined', 'declined an invitation');
+    return { declined: topicId };
+  }
+  await all(ctx, 'UPDATE share SET accepted_at = ? WHERE id = ?', stamp(ctx), invite.id);
+  await introduce(ctx, invite.granted_by);
+  await introduce({ ...ctx, account: invite.granted_by }, ctx.account);
+  await logChange(ctx, topicId, 'accepted', 'accepted an invitation');
+  return { topic: await topicRecord(ctx, (await findTopic(ctx, topicId))!) };
+}
+
+// Topics others have offered this account that it has not answered yet.
+async function invitations(ctx: Ctx): Promise<Row[]> {
+  const rows = await all(
+    ctx,
+    `SELECT t.id, t.name, a.name AS from_name, a.email AS from_email FROM share s
+       JOIN topic t ON t.id = s.topic_id JOIN account a ON a.id = s.granted_by
+      WHERE s.account_id = ? AND s.accepted_at IS NULL AND s.ended_at IS NULL ORDER BY s.created_at`,
+    ctx.account,
+  );
+  return rows.map((r) => ({ topic: r.id, name: r.name, from: r.from_email ? `${r.from_name} (${r.from_email})` : r.from_name }));
 }
 
 // Gives the other account a contact row for the caller, linked to the
@@ -710,14 +788,30 @@ async function updatePerson(ctx: Ctx, input: UpdateInput): Promise<Row> {
 async function topicRecord(ctx: Ctx, row: Row): Promise<Row> {
   const out: Row = { id: row.id, name: row.name, kind: row.kind, state: row.state };
   if (row.summary) out.summary = row.summary;
-  const parent = await get(ctx, `SELECT t.name FROM relation r JOIN topic t ON t.id = r.to_id WHERE r.from_id = ? AND r.rel = 'part_of' AND r.ended_at IS NULL`, row.id);
+  const parent = await get(
+    ctx,
+    `SELECT t.name FROM relation r JOIN topic t ON t.id = r.to_id
+      WHERE r.from_id = ? AND r.rel = 'part_of' AND r.ended_at IS NULL AND r.owner_id = ? AND t.id IN ${LIST}`,
+    row.id, row.owner_id, await visibleTopics(ctx),
+  );
   if (parent) out.part_of = parent.name;
   if (row.owner_id !== ctx.account) {
     out.owned_by = (await get(ctx, 'SELECT name FROM account WHERE id = ?', row.owner_id))!.name;
   }
-  const shares = await all(ctx, 'SELECT a.name FROM share s JOIN account a ON a.id = s.account_id WHERE s.topic_id = ? AND s.ended_at IS NULL ORDER BY a.name', row.id);
+  const shares = await all(
+    ctx,
+    `SELECT a.name FROM share s JOIN account a ON a.id = s.account_id
+      WHERE s.topic_id = ? AND s.accepted_at IS NOT NULL AND s.ended_at IS NULL ORDER BY a.name`,
+    row.id,
+  );
   if (shares.length) out.shared_with = shares.map((s) => s.name);
   else if ((await sharedTopics(ctx)).has(row.id)) out.shared = 'through the topic it is part of';
+  // Invitations not yet accepted, by the address they went to. Only the owner
+  // sees these, and never whether anyone has signed in with that address.
+  if (row.owner_id === ctx.account) {
+    const pending = await all(ctx, 'SELECT email FROM share WHERE topic_id = ? AND accepted_at IS NULL AND ended_at IS NULL ORDER BY created_at, email', row.id);
+    if (pending.length) out.invited = pending.map((s) => s.email);
+  }
   return out;
 }
 
@@ -811,8 +905,10 @@ async function overview(ctx: Ctx): Promise<Row> {
     if (t.last_activity) out.last_activity = t.last_activity;
     topicRecords.push(out);
   }
+  const invited = await invitations(ctx);
   return {
     today: today(ctx),
+    ...(invited.length ? { invitations: invited } : {}),
     topics: topicRecords,
     people: people.map((p) => ({ ...personRecord(ctx, p), ...(p.owns ? { owns: p.owns } : {}) })),
     tags,
@@ -828,7 +924,12 @@ async function topicView(ctx: Ctx, topic: Row): Promise<Row> {
       ORDER BY i.closed_at DESC NULLS LAST LIMIT 10`,
     topic.id, ...(await vis(ctx)),
   );
-  const children = await all(ctx, `SELECT t.name FROM relation r JOIN topic t ON t.id = r.from_id WHERE r.to_id = ? AND r.rel = 'part_of' AND r.ended_at IS NULL ORDER BY t.name`, topic.id);
+  const children = await all(
+    ctx,
+    `SELECT t.name FROM relation r JOIN topic t ON t.id = r.from_id AND t.owner_id = r.owner_id
+      WHERE r.to_id = ? AND r.rel = 'part_of' AND r.ended_at IS NULL AND t.id IN ${LIST} ORDER BY t.name`,
+    topic.id, await visibleTopics(ctx),
+  );
 
   const out: Row = { topic: await topicRecord(ctx, topic) };
   if (children.length) out.contains = children.map((c) => c.name);
@@ -884,6 +985,8 @@ export async function review(ctx: Ctx, input: { for?: string; ask_limit?: number
     hydrate(ctx, await all(ctx, `SELECT * FROM item i WHERE ${base} AND ${extra} ORDER BY ${order}, i.seq LIMIT ?`, ...args, ...extraArgs, limit));
 
   const result: Row = { today: day };
+  const invited = await invitations(ctx);
+  if (invited.length) result.invitations = invited;
   const sections: Row = {
     overdue: await select(`i.kind = 'task' AND substr(i.due, 1, 10) < ? AND NOT ${DORMANT}`, [day, cutoff], 'i.due', 25),
     due_soon: await select(`i.kind = 'task' AND substr(i.due, 1, 10) BETWEEN ? AND ?`, [day, horizon], 'i.due', 25),
